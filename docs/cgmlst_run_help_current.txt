@@ -1,0 +1,311 @@
+﻿usage: cgmlst_run.py [-h]
+                     [--stage {all,merge,index,search,subseq,type,pass2,pass3,qc_rescue,paralog_filter,validate,profile,manifest}]
+                     [--genomes-dir GENOMES_DIR] [--merged-dir MERGED_DIR]
+                     [--index-dir INDEX_DIR] [--batch-work-dir BATCH_WORK_DIR]
+                     [--ref-fasta REF_FASTA] [--alleles-dir ALLELES_DIR]
+                     [--tools-dir TOOLS_DIR] [--lexicmap-bin LEXICMAP_BIN]
+                     [--search-out SEARCH_OUT] [--subseq-out SUBSEQ_OUT]
+                     [--output OUTPUT] [--untyped UNTYPED]
+                     [--sensitivity-mode {standard,high,ultimate}]
+                     [--candidate-audit-out CANDIDATE_AUDIT_OUT]
+                     [--candidate-fasta-out CANDIDATE_FASTA_OUT]
+                     [--candidate-window-bp CANDIDATE_WINDOW_BP]
+                     [--blastn-fallback {off,on,auto}]
+                     [--blastn-bin BLASTN_BIN]
+                     [--blastn-word-size BLASTN_WORD_SIZE]
+                     [--blastn-reward BLASTN_REWARD]
+                     [--blastn-penalty BLASTN_PENALTY]
+                     [--blastn-gapopen BLASTN_GAPOPEN]
+                     [--blastn-gapextend BLASTN_GAPEXTEND]
+                     [--blastn-max-target-seqs BLASTN_MAX_TARGET_SEQS]
+                     [--blastn-scope {unresolved,all}]
+                     [--minimap2-fallback {off,on,auto}]
+                     [--minimap2-bin MINIMAP2_BIN]
+                     [--minimap2-preset {asm5,asm10,asm20}]
+                     [--final-validation {off,sample,all}]
+                     [--final-validation-report FINAL_VALIDATION_REPORT]
+                     [--register-novel] [--novel-trust-catalog-qc]
+                     [--no-novel-trust-catalog-qc]
+                     [--novel-registry NOVEL_REGISTRY]
+                     [--novel-overlay-dir NOVEL_OVERLAY_DIR] [--no-novel-lmdb]
+                     [--novel-warn-identity NOVEL_WARN_IDENTITY] [--validate]
+                     [--validate-n VALIDATE_N] [--validate-seed VALIDATE_SEED]
+                     [--validate-identity VALIDATE_IDENTITY]
+                     [--validate-coverage VALIDATE_COVERAGE]
+                     [--validate-window VALIDATE_WINDOW]
+                     [--validate-report VALIDATE_REPORT] [--no-paralog-filter]
+                     [--paralog-overlap-iou PARALOG_OVERLAP_IOU]
+                     [--paralog-include-invalid] [--min-contig MIN_CONTIG]
+                     [--min-identity MIN_IDENTITY]
+                     [--lexicmap-min-pident LEXICMAP_MIN_PIDENT]
+                     [--lexicmap-timeout LEXICMAP_TIMEOUT]
+                     [--min-genome-typing MIN_GENOME_TYPING]
+                     [--workers WORKERS] [--pass3-mode {auto,fast,full,off}]
+                     [--pass3-fast-threshold PASS3_FAST_THRESHOLD]
+                     [--multi-allele-ref-mode {all,representatives,representatives-then-full}]
+                     [--multi-allele-reps-per-length MULTI_ALLELE_REPS_PER_LENGTH]
+                     [--chunk-size CHUNK_SIZE]
+                     [--inline-rescue-min-pident INLINE_RESCUE_MIN_PIDENT]
+                     [--inline-rescue-min-qcov INLINE_RESCUE_MIN_QCOV]
+                     [--batch-size BATCH_SIZE] [--watch]
+                     [--watch-sleep WATCH_SLEEP]
+                     [--watch-idle-timeout WATCH_IDLE_TIMEOUT]
+                     [--max-runtime-seconds MAX_RUNTIME_SECONDS]
+                     [--min-runtime-for-new-batch MIN_RUNTIME_FOR_NEW_BATCH]
+                     [-r] [--pattern PATTERN] [--force] [--prepare-cgmlst]
+                     [--schema SCHEMA] [--ref-loci REF_LOCI]
+                     [--matrix-out MATRIX_OUT] [--manifest-out MANIFEST_OUT]
+                     [--no-manifest]
+
+cgMLST typing pipeline using LexicMap (BLAST-free).
+
+options:
+  -h, --help            show this help message and exit
+  --stage {all,merge,index,search,subseq,type,pass2,pass3,qc_rescue,paralog_filter,validate,profile,manifest}
+                        Pipeline stage to run (default: all)
+  --genomes-dir GENOMES_DIR
+                        Input genome FASTA dir (default: ./genomes)
+  --merged-dir MERGED_DIR
+                        Merged pseudogenomes dir (default: ./genomes_merged)
+  --index-dir INDEX_DIR
+                        LexicMap index dir (default: ./DBS_merged)
+  --batch-work-dir BATCH_WORK_DIR
+                        Directory for temporary per-batch
+                        search/subseq/results files. Default: output
+                        directory.
+  --ref-fasta REF_FASTA
+                        Pass1 reference FASTA. If omitted, auto-detects the
+                        single *_ref_downloaded_pass1.fasta in
+                        ./cgmlst_prep_temp/01/pass1_reference.
+  --alleles-dir ALLELES_DIR
+                        Alleles dir with .fasta + .lmdb (default:
+                        ./cgmlst_prep_dbs_alleles)
+  --tools-dir TOOLS_DIR
+                        Directory with OS/architecture-specific tool binaries
+                        (for example lexicmap-linux-amd64, blastn-linux-
+                        arm64).
+  --lexicmap-bin LEXICMAP_BIN
+                        Explicit LexicMap executable path. Overrides auto-
+                        detection.
+  --search-out SEARCH_OUT
+                        LexicMap search output TSV
+  --subseq-out SUBSEQ_OUT
+                        Subseq output FASTA
+  --output OUTPUT       Final typing results TSV
+  --untyped UNTYPED     Untyped loci output
+  --sensitivity-mode {standard,high,ultimate}
+                        Detection/audit mode. standard = current strict
+                        profile; high = standard plus candidate audit;
+                        ultimate = high plus future fallback engines as they
+                        are enabled.
+  --candidate-audit-out CANDIDATE_AUDIT_OUT
+                        Candidate audit TSV(.gz) written in high/ultimate mode
+                        (default: output directory / candidate_audit.tsv.gz).
+  --candidate-fasta-out CANDIDATE_FASTA_OUT
+                        Candidate target FASTA(.gz) written in high/ultimate
+                        mode (default: output directory /
+                        candidate_sequences.fasta.gz).
+  --candidate-window-bp CANDIDATE_WINDOW_BP
+                        Reserved window size for fallback candidate boundary
+                        reconstruction.
+  --blastn-fallback {off,on,auto}
+                        Reserved BLASTN fallback mode for ultimate
+                        sensitivity.
+  --blastn-bin BLASTN_BIN
+                        Reserved BLASTN executable path.
+  --blastn-word-size BLASTN_WORD_SIZE
+                        Reserved BLASTN word size.
+  --blastn-reward BLASTN_REWARD
+                        Reserved BLASTN match reward.
+  --blastn-penalty BLASTN_PENALTY
+                        Reserved BLASTN mismatch penalty.
+  --blastn-gapopen BLASTN_GAPOPEN
+                        Reserved BLASTN gap open penalty.
+  --blastn-gapextend BLASTN_GAPEXTEND
+                        Reserved BLASTN gap extension penalty.
+  --blastn-max-target-seqs BLASTN_MAX_TARGET_SEQS
+                        Reserved BLASTN max target sequences per query.
+  --blastn-scope {unresolved,all}
+                        Reserved BLASTN fallback scope.
+  --minimap2-fallback {off,on,auto}
+                        Reserved minimap2 fallback mode.
+  --minimap2-bin MINIMAP2_BIN
+                        Reserved minimap2 executable path.
+  --minimap2-preset {asm5,asm10,asm20}
+                        Reserved minimap2 preset.
+  --final-validation {off,sample,all}
+                        Reserved final mapping validation mode.
+  --final-validation-report FINAL_VALIDATION_REPORT
+                        Reserved final mapping validation report path.
+  --register-novel      Register novel alleles into LMDB + FASTA
+  --novel-trust-catalog-qc
+                        Accept novel alleles that FAIL a QC check if at least
+                        one cataloged allele of the same locus also FAILs that
+                        check (catalog is the authority — no double
+                        standards). Default: ON. Use --no-novel-trust-catalog-
+                        qc to enforce strict QC on all novel alleles.
+  --no-novel-trust-catalog-qc
+                        Disable catalog-relaxed QC for novel alleles (strict
+                        QC: any FAIL → invalid).
+  --novel-registry NOVEL_REGISTRY
+                        Novel allele registry TSV (default:
+                        ./novel_alleles.tsv)
+  --novel-overlay-dir NOVEL_OVERLAY_DIR
+                        Directory for novel-allele overlay (FASTA + LMDB +
+                        meta). Keeps the canonical cgmlst.org schema
+                        immutable. Default: ./novel_overlay
+  --no-novel-lmdb       Do not create/update LMDB files for novel alleles.
+                        Novel alleles are still saved to overlay FASTA, meta
+                        JSON, and the novel registry TSV.
+  --novel-warn-identity NOVEL_WARN_IDENTITY
+                        Warn if novel allele identity < threshold (default:
+                        70)
+  --validate            Run the selective allele-validation stage (parasail
+                        local alignment; read-only sanity check of
+                        known/registered allele calls in results.tsv).
+                        Inserted between qc_rescue and profile. Default: off.
+  --validate-n VALIDATE_N
+                        Number of rows to sample for validation
+                        (deterministic; see --validate-seed). 0 = validate the
+                        whole candidate pool. Default: 200.
+  --validate-seed VALIDATE_SEED
+                        RNG seed for deterministic row sampling. Default: 42.
+  --validate-identity VALIDATE_IDENTITY
+                        Min identity % for a validated alignment to PASS
+                        (step1 catalog→genome and step2 extended→catalog).
+                        Default: 95.
+  --validate-coverage VALIDATE_COVERAGE
+                        Min coverage % of the catalog allele spanned by the
+                        validated alignment. Default: 90.
+  --validate-window VALIDATE_WINDOW
+                        Half-window (bp) around the declared coordinates for
+                        the fast step1 catalog→genome check before escalating
+                        to a full-genome alignment. Default: 5000.
+  --validate-report VALIDATE_REPORT
+                        Validation report TSV output. Default:
+                        ./validation_report.tsv
+  --no-paralog-filter   Disable paralog filtering in `stage type`. By default
+                        a locus with >=2 independent hits in distinct genomic
+                        coordinates is reported as 'paralog' (not found). Use
+                        this flag to keep all hits (matches pre-paralog
+                        behavior).
+  --paralog-overlap-iou PARALOG_OVERLAP_IOU
+                        IoU threshold above which two HSPs are treated as the
+                        SAME physical locus (overlapping, not paralog). Range
+                        0-1. Lower = stricter (more hits count as distinct).
+                        Default: 0.5.
+  --paralog-include-invalid
+                        Also treat 'invalid' hits as competing when detecting
+                        paralogs (default: only known / registered /
+                        novel_candidate compete). Rare; use only when an
+                        invalid QC-failing hit at a distinct coordinate should
+                        still flag a paralog.
+  --min-contig MIN_CONTIG
+                        Min contig length (default: 200)
+  --min-identity MIN_IDENTITY
+                        Min identity % (default: 80)
+  --lexicmap-min-pident LEXICMAP_MIN_PIDENT
+                        LexicMap pass1 search identity threshold % (default:
+                        70). This expands candidate hits only; --min-identity
+                        still controls acceptance.
+  --lexicmap-timeout LEXICMAP_TIMEOUT
+                        Maximum seconds for one LexicMap command. 0 disables
+                        the inner timeout (default), leaving the outer
+                        job/session timeout in control.
+  --min-genome-typing MIN_GENOME_TYPING
+                        Per-genome typing% below which a WARNING is emitted
+                        (possible wrong species / poor assembly). Pipeline
+                        does not fail. Set 0 to disable. (default: 70)
+  --workers WORKERS     Parallel workers for stage type (review ?7). 1 =
+                        serial (same behavior as before). Default = 4 (=
+                        min(4, cpu_count)). Each worker loads ~chunk_size
+                        genomes into RAM (~250 MB per worker at chunk_size=50
+                        * 5 MB genome). Set 1 on memory-constrained HPC nodes.
+  --pass3-mode {auto,fast,full,off}
+                        Pass3 rescue strategy (default: auto). auto = fast-
+                        path (md5+parasail) for < threshold pairs, full
+                        LexicMap otherwise; fast = only fast-path (no
+                        LexicMap); full = only LexicMap (legacy); off = skip
+                        pass3.
+  --pass3-fast-threshold PASS3_FAST_THRESHOLD
+                        When --pass3-mode=auto, use fast-path if low_identity
+                        pairs are below this threshold (default: 50).
+  --multi-allele-ref-mode {all,representatives,representatives-then-full}
+                        Reference FASTA for pass2/pass3 LexicMap rescue
+                        (default: representatives-then-full). all = legacy
+                        full allele list; representatives = only length
+                        representatives; representatives-then-full =
+                        representatives first, then full fallback for
+                        unresolved pairs.
+  --multi-allele-reps-per-length MULTI_ALLELE_REPS_PER_LENGTH
+                        Representative alleles per observed length within
+                        ref±9 bp for --multi-allele-ref-mode representatives*
+                        (default: 2).
+  --chunk-size CHUNK_SIZE
+                        Genomes per worker chunk in parallel stage type
+                        (review ?7). Smaller = lower peak RAM; larger = less
+                        IPC overhead. Default: 50.
+  --inline-rescue-min-pident INLINE_RESCUE_MIN_PIDENT
+                        Min identity% for inline NW rescue in stage type
+                        (default: 90). Quality gate for the expensive parasail
+                        re-alignment of QC-FAIL hits, NOT the acceptance gate
+                        (--min-identity). Lowering expands candidates and
+                        slows the run. Clamped to >= --min-identity at
+                        startup.
+  --inline-rescue-min-qcov INLINE_RESCUE_MIN_QCOV
+                        Min query coverage% for inline NW rescue (default:
+                        90). See --inline-rescue-min-pident.
+  --batch-size BATCH_SIZE
+                        Process genomes in batches of N. 0 = process all at
+                        once (default). Useful for massive datasets or
+                        incremental runs.
+  --watch               Daemon mode: continuously watch --genomes-dir for new
+                        files. Processes them in --batch-size chunks. Never
+                        exits.
+  --watch-sleep WATCH_SLEEP
+                        Seconds to sleep when no new genomes are found in
+                        --watch mode (default: 60).
+  --watch-idle-timeout WATCH_IDLE_TIMEOUT
+                        Exit --watch mode after this many seconds with no new
+                        genomes. 0 = never exit (default).
+  --max-runtime-seconds MAX_RUNTIME_SECONDS
+                        Soft runtime watchdog. Exit before starting more work
+                        after this many seconds since cgmlst_run.py startup. 0
+                        = disabled (default).
+  --min-runtime-for-new-batch MIN_RUNTIME_FOR_NEW_BATCH
+                        When --max-runtime-seconds is enabled, do not start a
+                        new batch unless at least this many seconds remain. 0
+                        = disabled (default).
+  -r, --recursive       Recursively search for genome files in subdirectories
+  --pattern PATTERN     Glob pattern for genome files (default: '*')
+  --force               Overwrite existing merged files
+  --prepare-cgmlst      Run prepare_cgmlst.py to download schema + build LMDB
+  --schema SCHEMA       Schema name for prepare_cgmlst (default:
+                        'Staphylococcus aureus')
+  --ref-loci REF_LOCI   Schema ref_loci.csv for profile matrix
+  --matrix-out MATRIX_OUT
+                        Allele profile matrix output TSV
+  --manifest-out MANIFEST_OUT
+                        Structured run manifest (JSON) - pipeline version,
+                        params, schema, per-stage timings, sha256 of
+                        inputs/outputs. Default: ./run_manifest.json
+  --no-manifest         Skip generating run_manifest.json
+
+Examples:
+  # Full pipeline
+  python cgmlst_run.py --genomes-dir ./genomes --ref-fasta pass1.fasta
+
+  # Single stage
+  python cgmlst_run.py --stage merge --genomes-dir ./genomes
+  python cgmlst_run.py --stage index
+  python cgmlst_run.py --stage search
+  python cgmlst_run.py --stage subseq
+  python cgmlst_run.py --stage type
+  python cgmlst_run.py --stage pass2
+  python cgmlst_run.py --stage pass3
+  python cgmlst_run.py --stage qc_rescue
+  python cgmlst_run.py --stage paralog_filter
+  python cgmlst_run.py --stage profile
+
+  # Prepare databases
+  python cgmlst_run.py --prepare-cgmlst --schema "Staphylococcus aureus"

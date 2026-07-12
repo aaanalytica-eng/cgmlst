@@ -1,0 +1,3 @@
+genome	locus
+g1	LOC3
+g2	LOC1

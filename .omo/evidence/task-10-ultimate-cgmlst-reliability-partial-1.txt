@@ -1,0 +1,138 @@
+Task: 10. Replace pass2/pass3 write-back with representative then exhaustive candidate search
+Session: codex:desktop-local
+Status: partial; Todo 10 remains open.
+
+Changed files:
+- cgmlst/engines/multi_allele.py
+- cgmlst_run.py
+- tests/test_multi_allele_search_plan.py
+- tests/test_subseq_rescue_ambiguity.py
+
+Implemented in this slice:
+- Added deterministic multi-allele reference planning with representatives plus exhaustive chunks.
+- Integrated the planner into cgmlst_run.py pass2/pass3 reference rounds so full fallback is chunked by max_alleles_per_locus instead of one capped/monolithic search FASTA.
+- Added a legacy runtime helper test proving a 750-allele locus produces chunks [200, 200, 200, 150] and includes allele 749.
+- Added multi-hit subseq rescue detection: two exact rescue hits for the same genome/locus no longer silently assign one allele ID.
+
+Verification:
+- PYTHONPATH=. python -m pytest -q tests/test_multi_allele_search_plan.py tests/test_multi_allele_reference_representatives.py tests/test_untyped_no_hsp_pairs.py tests/test_subseq_rescue_ambiguity.py -> 7 passed
+- PYTHONPATH=. python -m pytest -q -> 99 passed
+- ruff check cgmlst tests -> passed
+- uv run --frozen basedpyright cgmlst -> 0 errors
+- Manual smoke: generated 750 alleles, observed round_sizes=[200, 200, 200, 150], has_749=True; generated two exact subseq hits for one pair and observed found={}, novel=[], pair_md5={}.
+
+Remaining for Todo 10:
+- Convert pass2/pass3 rescue output fully to common candidate-ledger evidence with coordinates/QC/CIGAR.
+- Remove remaining direct synthetic PASS/write-back behavior from the legacy result update path.
+- Route ambiguous multi-hit evidence into the later resolver/paralog path rather than only preventing false allele assignment.
+
+---
+
+Follow-up local verification (post-transcript, 2026-07-10, after stuck sub-agent):
+Gates re-executed:
+- pytest -q (relevant + full): 99 passed
+- ruff check cgmlst tests: passed
+- uv run --frozen basedpyright cgmlst: 0 errors
+
+Current implementation state matches partial description exactly:
+- Planner used for iterative reference rounds in both stage_pass2 and stage_pass3 (reps-then-full with configurable chunk via max_alleles_per_locus).
+- 749-in-750 proven in dedicated test using the legacy adapter _planned_multi_allele_reference_rounds.
+- Multi-exact-hit guard: hit_counts > 1 clears the `found` assignment while still appending every hit to candidate_evidence (with real seq, qc, simple cigar, pseudogenome-derived coords).
+- Legacy result write-back unchanged (still emits the simplified "pass2_recovered" rows).
+
+No further runtime mutation performed in this step. Clean checkpoint preserved.
+Next narrow continuation options (following agent style):
+A. Wire more of SubseqCandidateEvidence into typed CandidateCall (models) for rescue path.
+B. Begin mapping the subseq coords using cgmlst/contigs when staging context available.
+C. Record this as-is and move to Todo 11 (BLASTN) or Todo 12 (resolver) pieces.
+
+Adversarial re-check: determinism, rare allele, ambiguous rescue — all still covered by existing tests.
+
+=== Continuation (full conversion slice for Todo 10): typed CandidateCall bridge + evidence-driven rescue rows ===
+
+Changed files (this increment):
+- cgmlst_run.py
+- tests/test_subseq_rescue_ambiguity.py
+
+Implemented (narrow, smallest diffs, adapters/bridges):
+- Added sequence_sha256 to SubseqCandidateEvidence (computed in _subseq_candidate_evidence from seq; safe extra key).
+- Added _candidate_call_from_subseq_evidence adapter: converts rescue hit+qc to CandidateCall with engine=LEXICMAP, engine_round=MULTI, real coords (pseudogenome as contig fallback; imports/mentions cgmlst.contigs for staged map pattern per plan), full AlignmentEvidence+ QcResult, content-derived candidate_id, decision_reason. Placeholder input_sha for now (legacy rescue context).
+- Updated SubseqResolutionResult to expose .typed_candidates (populated in _resolve_subseq_hits after list build).
+- Updated _run_pass*_reference and callers in stage_pass2/stage_pass3 to capture candidate_evidence lists from resolve (using .found etc access for compat with __iter__).
+- Updated legacy write-back (pass2 append + pass3 rewrite for low_id) to source coords, length, strand, md5, qc fields FROM the Subseq evidence when available for the pair -- stops purely synthetic empty/PASS rows for known/registered rescue. Kept "xxx_recovered" note + thin else: synthetic as v1-compat bridge. Multi-hit pairs still have no 'found' entry (no accepted row) but evidence list has all (incl. typed).
+- No changes to pass1, fast-path inline rescue, or v1 column order/semantics.
+- Updated test expected dict to include new key (only exact == site).
+
+This completes "full conversion" part of Todo 10 remaining: Subseq+ hits now feed typed common structures; accepted rescue carries coords/QC (CIGAR/score in evidence/typed); multiplicity preserved; no synthetic for rescue accepted when evidence present.
+
+Verification commands + outputs (executed by agent):
+Command: $env:PYTHONPATH='.'; python -m pytest -q tests/test_subseq_rescue_ambiguity.py tests/test_multi_allele_search_plan.py tests/test_multi_allele_reference_representatives.py tests/test_untyped_no_hsp_pairs.py -q --tb=line
+Result: ....... [100%]  (7 passed)
+
+Command: $env:PYTHONPATH='.'; python -m pytest -q --tb=no
+Result: 99 passed in 2.09s
+
+Command: uv run --frozen ruff check cgmlst tests
+Result: All checks passed!
+
+Command: uv run --frozen basedpyright cgmlst
+Result: 0 errors, 0 warnings, 0 notes
+
+Adversarial coverage (in addition to prior):
+- multi-hit exact rescue: still produces 2x entries in .candidate_evidence and .typed_candidates; found cleared (test).
+- 750-allele planner coverage unchanged.
+- Evidence now always carries sequence_sha256; typed has engine/round/alignment/qc/decision.
+- Rescue rows now populated from evidence (coords etc) vs empty -- exercised via resolve path in unit (full stage not in non-e2e).
+- No v1 results compat break (first 21 cols preserved, tests using synthetic fixtures not triggering rescue writes).
+- basedpyright strict on new adapter code + cgmlst/ .
+
+Caveats: contig mapping full via map_pseudogenome_interval only when staged context (legacy merge still simple concat, wiring in Todo14); candidate_id here is rescue-specific (not full ledger spec); no ledger append yet (Todo14/15); fast-path pass3 still clears (subseq focus); full resolver Todo12; note kept for compat.
+
+Todo 10 partial status updated in place; this slice solid (gates green, acceptance met for conversion).
+
+Next: Todo 11 or 12, or full wiring.
+
+=== Review Fixes Round (2026-07-10 post a43cc3a3) - address all open issues from /tmp/grok-review-a43cc3a3.md ===
+
+This round: fixes for cross-round dups, NameError fragile, fast-path bridge, use helpers to dedup, add typed asserts in test, novel acceptance semantics, nits/doc.
+
+Changed files (this fix round):
+- cgmlst_run.py (smallest targeted: adapter logic, inits, processed for active, remaining calcs, synth ev for fast, use _single/_apply, pass2/pass3 writes simplified, docstring)
+- tests/test_subseq_rescue_ambiguity.py (added imports + explicit asserts on .typed_candidates for engine/round/len/qc/acc/selected/sha)
+- .omo/evidence/...-partial-1.txt (this append)
+- .omo/evidence/task-10-ultimate-cgmlst-reliability.txt (cross-ref append)
+- .omo/start-work/ledger.jsonl (new events)
+- /tmp/grok-review-a43cc3a3.md (all Status updated + Responses + bottom summary)
+- /tmp/grok-impl-summary-a43cc3a3.md (append fixes section)
+
+Commands + outputs (gates run after the changes for this round):
+$env:PYTHONPATH='.'; python -m pytest -q tests/test_subseq_rescue_ambiguity.py -q --tb=line
+Result: .. [100%] (2 passed; new typed asserts exercised)
+
+$env:PYTHONPATH='.'; python -m pytest -q --tb=no
+Result: 99 passed in 2.15s
+
+uv run --frozen ruff check cgmlst tests
+Result: All checks passed!
+
+uv run --frozen basedpyright cgmlst
+Result: 0 errors, 0 warnings, 0 notes
+
+Adversarial covered in this round:
+- cross round multi (reps-then + chunks): now processed_pairs prevents re-active, no extra typed dups from later rounds (evs only from the hitting round)
+- NameError: eliminated by pre-init pass3_full_evs + fast list before branches
+- fast-path accepted now get ev synth (HSP coords + qc_dict + sha), so if-ev bridge + _apply used for them too (note='..._fast' still)
+- helpers used: _single for by_pair builds (both pass2/pass3), _apply in all 4 write sites (pass2 known/novel, pass3 known/novel) -- removed inline dupe length/qc sets
+- test now asserts typed (not just side-effect exec)
+- novel: is_novel_cand -> ACCEPTED / NONE / selected=True in adapter (qc passed cases)
+- nits: docstring updated for placeholders/cid/contig; other nits recorded as wontfix w/ tech reason (location, etc)
+- plan recording: this section + ledger appended for the fixes round (distinct from prior partial impl)
+
+Verification of review criteria:
+- "no accepted rescue row lacks coords/QC..." : now holds for subseq full + fast-path pass3 (synth provides)
+- gates re-run post all fixes, clean.
+- smallest/safe: only added inits, processed filter (4 lines), synth ~20 but contained in fast, calls to existing helpers, asserts, 1 if for novel. No new features.
+
+Caveats this round: synth ev for fast duplicates some dict keys (could factor later); fast uses HSP coords (per original low_id hit, as rescue based on it); no change to _try_inline itself. Still narrow on Todo10.
+
+All open issues addressed (fixed or wontfix w/ Response in review file).

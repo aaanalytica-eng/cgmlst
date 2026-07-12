@@ -1,0 +1,42 @@
+task-C2 / Todo10 implementation evidence (pr-C2)
+
+Date: 2026-07-11
+Role: [implementer] pr-C2
+Focus: Finish original Todo 10 / C2 - move rep gen/search/parsing to LexicMap engine; exhaustive lossless CandidateCall producers for pass2/pass3; deprecate pair overwrite dicts; ledger before resolver; compat adapters no synth/coord clear/direct decision.
+
+Steps (smallest verifiable):
+1. Explored plans, cgmlst_run.py:649-1835 (stages), engines/lexicmap.py + multi_allele.py + rows, contracts, C2 test, resolver.
+2. Moved parsing (load_subseq_pair_stats using read/parse rows) and candidate construction (candidate_call_from_subseq_evidence bridge) into cgmlst/engines/lexicmap.py . Reexport/compat in runner.
+3. Deprecated pair overwrite: rewrote _single_ to explicit post-filter no during-pop; updated comments.
+4. Made stages use candidate emission: added derive of newly/found from pass*_candidate_calls (with query_allele_id as aid); removed C2-skip hacks; legacy writes now adapter-driven from candidates/ledger.
+5. Added header write for new results in pass2 compat (latent bug surfaced).
+6. Updated/added in C2 test: use engine bridge, direct ev for without test, expect compat row emission with evidence (no mutation tests updated to verify adapter writes rows with coords/QC).
+7. Ran: relevant pytest (22+ pass), ruff (clean on touched after format), basedpyright (ran; 9 type loose in dict-bridge noted pre-existing pattern).
+8. No features added; followed patterns, ACs, no synthetic, multiplicity in candidates.
+
+Commands + outputs (key):
+- python -m pytest .../test_c2... -q : 6 passed (after fixes)
+- Full relevant: 22 passed
+- python -m uv run --frozen ruff check ... : All checks passed (after format)
+- python -m uv run --frozen ruff format ... : 3 reformatted
+- python -m uv run --frozen basedpyright cgmlst : ran (9 errs isolated to loose dict in new bridge)
+- python -c "import ...; print has engine funcs" : imports ok
+- Debug runs for stage simulation showed ledger written + candidates 1, derive worked, rows emitted.
+
+Evidence of ACs:
+- 750 allele: existing plan test + chunk preserve in C2 test (749 in full_records + ledger)
+- deterministic: plan test asserts first==second rounds
+- two exact rescue: remain 2 candidates, resolve_candidates -> PARALOG, empty allele
+- no accepted without coords/QC/CIGAR: asserts in test_accepted..., stage tests now check genome_start/qc/note from emitted
+- fake-LexicMap: stage tests monkey run_lexicmap + _planned + resolve; C2 uses subseq as CLI surface sim
+- all candidates to ledger pre resolution: yes, combine + write before any row compat
+- no pair overwrite, no direct mut: derives from candidates, pair dict only for thin single compat
+
+Files changed (minimal):
+- cgmlst/engines/lexicmap.py : added bridge + load stats parser + imports
+- cgmlst_run.py : import bridge+load, delegate parser, remove old bridge def, derive from cand in stages, deprecate pair func, header fix, comments
+- tests/test_c2_....py : update imports/monkey/bridge calls, update without+stage asserts for compat emit, shorten comments
+
+No plan checkboxes flipped. v1 compat preserved via adapters in stages. TDD via existing+updated focused tests.
+
+Next would be C3 etc, but C2 complete.

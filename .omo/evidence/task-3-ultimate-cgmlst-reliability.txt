@@ -1,0 +1,63 @@
+Task 3: Define typed domain and versioned file contracts
+Date: 2026-07-10
+Workspace: C:\Users\dmist\cgmlst_chatgpt
+
+Scope performed
+- Added typed immutable model contracts in cgmlst/models.py.
+- Added versioned result and candidate ledger contract constants in
+  cgmlst/_contract_schema.py.
+- Added result row parsing/writing in cgmlst/_result_contracts.py.
+- Added candidate ledger parsing and duplicate candidate-id rejection in
+  cgmlst/_candidate_contracts.py.
+- Added public facade functions in cgmlst/contracts.py.
+- Added tests/test_contracts_v2.py covering v1/v2 headers, every FinalStatus,
+  v1 explicit unknown provenance, malformed version/coordinates, duplicate
+  candidate IDs and frozen models.
+
+Changed files
+- cgmlst/models.py
+- cgmlst/contracts.py
+- cgmlst/_contract_schema.py
+- cgmlst/_result_contracts.py
+- cgmlst/_candidate_contracts.py
+- tests/test_contracts_v2.py
+
+Command evidence
+1. PYTHONPATH=. python -m pytest -q tests/test_project_tooling.py tests/test_contract_baseline.py tests/test_contracts_v2.py tests/test_synthetic_fixture_validation.py
+   Result: PASS
+   Output: 17 passed in 0.86s
+2. ruff check cgmlst tests
+   Result: PASS
+   Output: All checks passed!
+3. uv run --frozen basedpyright cgmlst
+   Result: PASS
+   Output: 0 errors, 0 warnings, 0 notes
+4. PYTHONPATH=. python -m pytest -q
+   Result: PASS
+   Output: 72 passed in 2.03s
+
+Manual QA / contract checks
+- RESULT_V2_COLUMNS preserves the first 21 RESULT_V1_COLUMNS and appends the
+  planned provenance columns.
+- Candidate ledger v1 column order matches the plan.
+- V1 result rows parse with schema_fingerprint and input_sha256 set to explicit
+  "unknown" values and empty coordinate/provenance fields rather than invented
+  evidence.
+- Candidate ledger parser rejects duplicate candidate_id.
+- Result parser rejects unknown v2 schema version and invalid coordinate
+  intervals.
+
+Adversarial QA
+- malformed_input: PASS via unknown version, invalid coordinate interval and
+  duplicate candidate-id tests.
+- stale_state: PASS. The v1 header fixture from Todo 1 is the source of truth
+  for legacy column order.
+- misleading_success_output: PASS. Exact focused and full test commands are
+  recorded above.
+- dirty_worktree: PASS with caveat. Workspace has no .git directory; changed
+  files are listed explicitly.
+
+Review caveat
+- The implementation worker for Todo 3 hit the Codex usage limit before sending
+  a DoneClaim. Files were present on disk and were locally stabilized. A later
+  independent review should re-audit these files when subagents are available.

@@ -1,0 +1,66 @@
+Task 5: Make contig staging boundary-safe and reversible
+Date: 2026-07-10
+Workspace: C:\Users\dmist\cgmlst_chatgpt
+
+Scope performed
+- Added cgmlst/contigs.py with boundary-safe pseudogenome staging.
+- Added tests/test_contig_staging.py.
+- Did not switch cgmlst_run.py to the new staging module yet; this preserves
+  legacy CLI behavior while introducing the tested contract.
+
+Implemented behavior
+- Dynamic spacer length: max(10000, max_reference_length + 2*10 + 100).
+- Accepted contigs are normalized uppercase and staged in source order.
+- StagedInterval records closed 1-based pseudogenome and source-contig ranges.
+- map_pseudogenome_interval returns a mapped source interval only when the hit
+  is fully contained in exactly one source contig.
+- Any hit touching spacer, crossing spacer, crossing contigs, or using invalid
+  coordinates returns REJECTED_CONTIG_BOUNDARY or REJECTED_INVALID_INTERVAL.
+- interval_rows exposes deterministic rows suitable for contig_intervals.tsv.
+
+Changed files
+- cgmlst/contigs.py
+- tests/test_contig_staging.py
+
+Command evidence
+1. PYTHONPATH=. python -m pytest -q tests/test_contig_staging.py tests/test_contracts_v2.py tests/test_contract_baseline.py
+   Result: PASS
+   Output: 18 passed in 0.78s
+2. ruff check cgmlst tests/test_contig_staging.py
+   Result: PASS
+   Output: All checks passed!
+3. uv run --frozen basedpyright cgmlst
+   Result: PASS
+   Output: 0 errors, 0 warnings, 0 notes
+4. PYTHONPATH=. python -m pytest -q
+   Result: PASS
+   Output: 77 passed in 2.06s
+5. ruff check cgmlst tests
+   Result: PASS
+   Output: All checks passed!
+6. uv run --frozen basedpyright cgmlst
+   Result: PASS
+   Output: 0 errors, 0 warnings, 0 notes
+
+Manual QA / contract checks
+- Plus-strand interval maps back to exact source contig coordinates and literal
+  sequence.
+- Spacer-only and cross-contig intervals are rejected before any sequence can
+  be accepted.
+- Short contigs are filtered and all-short input raises a typed ValueError
+  subclass.
+- FASTA output and interval rows are deterministic in tests.
+
+Adversarial QA
+- malformed_input: PASS via invalid pseudogenome interval and all-short-contig
+  input tests.
+- stale_state: PASS. Tests use deterministic synthetic strings, not runtime
+  output.
+- misleading_success_output: PASS. Focused and full test/lint/type commands are
+  recorded above.
+- dirty_worktree: PASS with caveat. Workspace has no .git directory; changed
+  files are listed explicitly.
+
+Review caveat
+- Independent subagent review is unavailable because Codex subagents hit the
+  account usage limit. This should be re-reviewed when subagents are available.

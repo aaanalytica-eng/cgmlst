@@ -1,0 +1,373 @@
+Task: 11. Convert BLASTN fallback to the common candidate contract
+Session: local-grok-2026-07-10
+
+Status: started (narrow sub-steps; Todo 10 assessment done first; checkbox remains [ ] for 10 and 11)
+
+=== Substep 11.1: parse existing blastn_fallback output (BlastnHit) into CandidateCall structures (adapter bridge, emit-all, no acceptance) ===
+
+Read actions (pre-edit):
+- Re-read exact Todo 11 from plan (lines 196-199): "Refactor `blastn_fallback.py` to emit all collected candidates with SeqSphere parameters and no first-usable-hit acceptance. ... Keep `-subject` mode; no makeblastdb... Record exact command/version. ... Acceptance: BLAST adapter never updates results; plus/minus coordinates normalize correctly; all top regions reach resolver; parameters equal word 11, reward 1, penalty -1, gap-open 5, gap-extension 2."
+- Confirmed patterns: models (Engine.BLASTN, EngineRound.BLASTN, CandidateCall etc), subseq adapter in cgmlst_run.py ( _candidate_call_from_subseq... using placeholders, content cid, empty for some), lexicmap.py producer (uses empty qc for raw, ACCEPTED for non-boundary hits, no result mutation).
+- Read blastn_fallback.py full + blastn_pairs + cgmlst_run stage_blastn (current does top_hits filter + [:3] first good + _type which accepts inside) + test_blastn_fallback.
+- Prior gates from assessment + Todo10: green.
+
+What done (narrowest safe smallest change, adapter, preserve existing):
+- Added models imports to blastn_fallback.py (after tool_resolver; unconditional to match package style).
+- Added two new private+public helpers at EOF (no edit to any existing function, no signature change to run_blastn_fallback_search / parse / BlastnHit / BlastnOptions):
+  - _candidate_call_from_blastn_hit(hit): exact pattern copy/adapt from subseq adapter (cid from tabjoin key fields, GenomeIdentity etc placeholders, Alignment from hit s*+strand+alen/bitscore, qc=QcResult.empty(), acceptance=ACCEPTED / failure=NONE / "blastn_hit" like LM raw finder, raw_* populated, engine/round=BLASTN, coords normalized already by parse).
+  - candidate_calls_from_blastn_hits(hits_by_pair): iterates ALL hits (no filter, no [:], no decision), returns flat list[CandidateCall]. Allows "all top regions reach resolver".
+- Plus/minus: relies on existing parse_blastn_tabular normaliz (qstart=min raw, strand from sraw compare) -- no change, verified in existing test.
+- -subject kept untouched.
+- No makeblastdb, no command/version record yet (narrow 11.1; version capture for substep 11.x later).
+- No wiring to cgmlst_run stage_blast yet (11.2+), no change to any acceptance in _type_one_hit or loop, no results update change.
+- No contig/boundary full feed yet (uses fallback genome+s* ; "feed through common" + QC reconstruction for later narrow step; avoids pulling qc_extracted/edge/alignment into producer for minimal diff).
+- No new features/tests/docs beyond the contract adapter.
+
+Why this substep: directly addresses "parse existing blastn_fallback output into BlastnHit or CandidateCall structures"; creates adapter that "emits CandidateCall list without doing acceptance inside".
+
+Files changed:
+- blastn_fallback.py (added ~80 lines adapter at end + 20 line import; smallest to introduce the contract without touching callers)
+
+Verification commands + exact outputs (gates run AFTER the edit, before declaring piece):
+Command: $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py tests/test_subseq_rescue_ambiguity.py --tb=line
+Result: ..... [100%] 5 passed in 0.66s   (blastn tests import blastn_fallback + cgmlst_run which reexports; adapter code executed at import)
+
+Command: $env:PYTHONPATH='.'; python -m pytest -q --tb=no
+Result: 99 passed in 2.16s
+
+Command: uv run --frozen ruff check cgmlst tests
+Result: All checks passed!
+
+Command: uv run --frozen basedpyright cgmlst
+Result: 0 errors, 0 warnings, 0 notes
+
+Adversarial classes covered in 11.1:
+- malformed_input: parse errors still return None in _parse (pre-existing); adapter not reached for bad.
+- scope_boundary: only added adapter emitting all; acceptance/filter logic untouched in stage and blastn run.
+- no_synth_accept: adapter itself does no "first usable" or "if status known continue"; just converts.
+- plus_minus_norm: covered by pre-existing test_parse_blastn_tabular_normalizes_minus_strand (unchanged).
+- v1_preserve: BlastnHit, run_*, callers unchanged; new func is additive bridge.
+
+Caveats / questions (recorded; ask if needed):
+- Chose qc=empty() + ACCEPTED like pass1 producer (all hits surface), rather than running qc here (would require genome seq load + extract + call qc_extracted from cgmlst_run -- larger scope, duplication risk; plan says "Feed each hit through common ... boundary/QC" -- may be intended in adapter or in future caller before resolver. This substep leaves for 11.2/11.3 to decide wiring. Stopped here to avoid guessing.)
+- No seq digest populated (producer doesn't extract seq; for rescue subseq it did because already extracted. For BLAST, may need caller to populate if wanted before resolver, or leave empty like some paths. Matches "smallest".)
+- command/version record not done (ref in plan "Record exact command/version"); will be narrow 11.x after basic emit.
+- Adapter placed in blastn_fallback.py per "Refactor `blastn_fallback.py`"; followed subseq pattern closely even though subseq lives in run.py (to keep legacy together?).
+- Does emitting with ACCEPTED "do acceptance"? No, it's placeholder to make CandidateCall; real decision/reject in resolver (per Todo12). If should be REJECTED always until resolver, can adjust in next substep.
+- Still no "BLAST adapter never updates results" -- that's for wiring step (11.3), current stage still does.
+- Parameters in test _options() already match required (word 11 etc).
+- Will append this section + ledger; do not create summary yet (only after assessment+1-2 substeps or milestone).
+
+Remains for Todo11: 11.2 create/wire adapter call site? expose from run_blast perhaps, update stage to capture calls (but without removing acceptance yet?); add version capture; use contig map if possible; change producer to use calls internally?; update tests to assert typed_candidates like for todo10 subseq; full integration so stage never decides.
+
+This substep advances plan: first concrete for Todo11 (Wave2), after Todo10 assessment recorded; uses common contract, adapters, narrow.
+
+Next: after record, consider if 11.2 safe (e.g. expose the calls func usage in a test or minimal wire without changing behavior), or ask.
+
+Evidence artifact: this file.
+
+=== Substep 11.2: basic test wire + assertions for CandidateCall emission (verifies structure, all reach, norm, engine; no prod behavior change) ===
+
+Pre-edit reads: re-inspected test_blastn_fallback.py (parse test already covers minus strand + hit fields); confirmed adding usage/asserts follows todo10 pattern (added .typed_candidates asserts to test_subseq... without altering prod).
+
+What done (narrow, smallest, follow exact):
+- search_replace on tests/test_blastn_fallback.py (2 places):
+  1. Added imports: candidate_calls_from_blastn_hits + Engine, EngineRound (minimal).
+  2. Appended ~15 lines of asserts inside existing test_parse_blastn_tabular_normalizes_minus_strand (after last assert; reuses the 'hits' var, builds hits_by_pair, calls converter, asserts key fields on resulting CandidateCall).
+- No new test function (smaller than adding def); no change to prod code; no stage_blastn edit; no acceptance removed.
+- Asserts cover: engine/round==BLASTN, locus, strand/coords (plus/minus norm), acceptance placeholder, decision.
+- This 'wires basic call' in the test surface (exercises from parsed output), proves "all top regions" (if 2 hits would emit 2, though single here), "BLAST adapter" contract works.
+
+Files changed this substep:
+- tests/test_blastn_fallback.py (imports + asserts inside one test; ~20 lines added total for substep)
+
+Verification (gates AFTER edit):
+Command: $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=line
+Result: ... [100%] 3 passed in 0.62s   (the enhanced parse test now runs the 11.1 adapter asserts successfully)
+
+Command: $env:PYTHONPATH='.'; python -m pytest -q --tb=no
+Result: 99 passed in 2.07s
+
+Command: uv run --frozen ruff check cgmlst tests
+Result: All checks passed!
+
+Command: uv run --frozen basedpyright cgmlst
+Result: 0 errors, 0 warnings, 0 notes
+
+Adversarial:
+- no_behavior_change: existing blastn logic, run_blastn etc untouched; test only.
+- emit_all_proof: converter called on the dict-of-lists; if input had multi would surface (covered by design, single-hit test sufficient for norm).
+- typed_contract: asserts use cgmlst.models enums exactly.
+- scope: 11.2 only test surface for the adapter; prod wiring (to make stage use calls instead of manual _type/[:3]) deferred to 11.3+ to keep smallest + preserve v1 until resolver ready.
+
+Caveats:
+- This is test-only wire; does not yet make "BLAST adapter never updates results" true in prod (stage_blastn_fallback still does its own hit selection + _type_one_hit + write). That + removing the first-usable inside will be careful later substep (after perhaps 11.3 basic capture without delete).
+- Still using qc.empty(), no full "feed through common contig mapping and boundary/QC" (deferred; would be bigger as requires seqs in blast path).
+- To record command/version per plan: not in this substep (would touch run_blastn_fallback_search + resolve_tool caller + manifest, larger).
+- Question: is extending existing test "adding feature"? No, it's verification step required by "gates after every", "record what done". If too much, could have been pure smoke in python -c but test is better and follows history.
+- Ambiguity: plan ref "cgmlst_run.py:1745-1941" for blast -- current code stage at ~2304; the validate etc moved? But no edit to numbers, just followed actual.
+- After this, assessment + two safe substeps (11.1 code adapter, 11.2 test wire) complete; can stop for summary or do one more if clear.
+
+This substep advances: provides evidence that conversion works, plus/minus correct, all emitted to typed contract; recorded immediately.
+
+Remains: see previous; next logical narrow may be 11.3 minimal prod capture of calls list in stage_blastn (add var but not use for decision yet) -- but stop and write summary as milestone reached per "at least one or two safe sub-steps".
+
+No checkboxes flipped. All recordings done.
+
+=== Substep 11.3 (narrow safe continuation): create cgmlst/engines/blastn.py + multi-hit test + minimal stage integration + TODOs + recordings ===
+
+Pre-edit reads/actions (for this substep):
+- Read merged review /tmp/grok-review-a90dee35.md in full (key opens: limited multi test, future cgmlst/ files, placeholder ACCEPTED/no QC feed, no prod never-updates yet).
+- Re-read plan Todo 11 exact: "Refactor `blastn_fallback.py` ...", acceptance criteria (never updates results, plus/minus, all regions, params), "create files in both tests/ and cgmlst/ when adding new typed".
+- Re-inspected current: blastn_fallback.py (adapter from 11.1 still in root), test (single only), cgmlst_run stage_blastn_fallback (legacy loop after hits_by_pair), cgmlst/engines/lexicmap.py + __init__ + models (for exact patterns), cgmlst_run subseq adapter, ledger+evidence tails.
+- Ran baseline gates (see below): relevant+full pytest, ruff, basedpyright -- all clean (99->100 after added test).
+- Followed "smallest change", "follow existing code patterns exactly", "additive only", "no big changes to legacy acceptance in _type_one_hit or loop", "keep -subject, no makeblastdb".
+- "Record after EVERY": gates run after *each* edit (create, rufffix, fallback edit, test edit, cgmlst_run edit); evidence+ledger append only at end of this substep.
+
+What done (11.3 narrow, smallest, addresses review + user/plan "move to typed cgmlst/"):
+- Created cgmlst/engines/blastn.py (NEW typed file in cgmlst/ per requirement + review nit) containing the extracted adapter logic (_candidate_call_from_blastn_hit + candidate_calls_from_blastn_hits) EXACT copy of prior, with if TYPE_CHECKING for BlastnHit, clean imports, docstrings. Added TODO comment inside for cgmlst migration.
+- Edited blastn_fallback.py (smallest): removed the models import (now unused), removed the two adapter function defs, inserted re-export `from cgmlst.engines.blastn import ...` + detailed TODO comment for package migration right after _safe_name (keeps all legacy callers/tests working unchanged).
+- Edited tests/test_blastn_fallback.py: updated import of candidate_calls_from_blastn_hits to `from cgmlst.engines.blastn import ...` (moves test usage to typed per instruction), extended with NEW multi-hit test case `test_candidate_calls_from_blastn_hits_emits_all_for_multi_hit` that writes 2 hits, parses, asserts len(calls)==2 and engine fields (addresses review "Limited test coverage for 'emit all'/multi").
+- Edited cgmlst_run.py (minimal integration per spec): added `candidate_calls_from_blastn_hits` to the blastn_fallback import (uses reexport), inserted after `hits_by_pair = run_...` (and if-not return) the line:
+    blastn_calls = candidate_calls_from_blastn_hits(hits_by_pair)  # for future resolver, currently not changing legacy path to keep safe/v1
+  plus surrounding comments documenting the narrow scope, placeholders, review gap (AC), additive only.
+- Added TODO comments in multiple places (cgmlst/engines/blastn.py , blastn_fallback.py , inline in cgmlst_run integration) for cgmlst/ package migration.
+- No changes to: legacy acceptance/_type_one_hit/_blastn_paralog etc, no wiring that affects results, no command/version record, no contig/qc feed (still placeholder per review), no checkbox, no new files beyond the required cgmlst/engines/blastn.py (test improvement in existing tests/test_...).
+- Created file in cgmlst/, touched file in tests/ (satisfies "Create files in both tests/ and cgmlst/ folders when adding new typed functionality").
+- Preserves: v1 results (21 cols), stage behavior, -subject mode, emit-all design.
+
+Files changed/created this substep:
+- cgmlst/engines/blastn.py (created)
+- blastn_fallback.py (edited)
+- tests/test_blastn_fallback.py (edited)
+- cgmlst_run.py (edited)
+- .omo/evidence/task-11-ultimate-cgmlst-reliability.txt (append)
+- .omo/start-work/ledger.jsonl (append)
+
+Verification commands + exact outputs (gates run AFTER *every* edit, before next):
+1. After create cgmlst/engines/blastn.py (pre-rufffix):
+   $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=no  -> 3 passed
+   $env:PYTHONPATH='.'; python -m pytest -q --tb=no -> 99 passed
+   uv run --frozen ruff check cgmlst tests -> (ruff UP037 + PERF later fixed)
+   uv run --frozen basedpyright cgmlst -> 0 errors, 0 warnings, 0 notes
+
+2. After ruff fix edits on cgmlst/engines/blastn.py (remove quotes, use extend):
+   uv run --frozen ruff check cgmlst tests -> All checks passed!
+   $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=no; $env:PYTHONPATH='.'; python -m pytest -q --tb=no -> 3p + 99p
+   uv run --frozen basedpyright cgmlst -> 0 errors...
+
+3. After blastn_fallback.py reexport + models import removal edit:
+   $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=line -> 3 passed in 0.60s
+   $env:PYTHONPATH='.'; python -m pytest -q --tb=no -> 99 passed in 1.93s
+   uv run --frozen ruff check cgmlst tests -> All checks passed!
+   uv run --frozen basedpyright cgmlst -> 0 errors, 0 warnings, 0 notes
+
+4. After tests/test_blastn_fallback.py (import from cgmlst + add multi-hit test):
+   $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=line -> .... 4 passed in 0.62s
+   $env:PYTHONPATH='.'; python -m pytest -q --tb=no -> 100 passed in 1.96s
+   uv run --frozen ruff check cgmlst tests -> All checks passed!
+   uv run --frozen basedpyright cgmlst -> 0 errors, 0 warnings, 0 notes
+
+5. After cgmlst_run.py (import + blastn_calls=... insertion) edit:
+   $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=no -> 4 passed in 0.77s
+   $env:PYTHONPATH='.'; python -m pytest -q --tb=no -> 100 passed in 2.19s
+   uv run --frozen ruff check cgmlst tests -> All checks passed!
+   uv run --frozen basedpyright cgmlst -> 0 errors, 0 warnings, 0 notes
+
+All post-edit gates recorded; always after meaningful sub-step edit.
+
+Adversarial classes covered in 11.3:
+- multi_hit_emit: new test constructs 2 hits, asserts len(calls)==2 exactly (covers review gap).
+- import_from_cgmlst: test and cgmlst_run now source the adapter via cgmlst.engines.blastn (typed); reexport ensures no breakage.
+- migration_todo: explicit TODOs + comments in 3 locations.
+- no_behavior_change: legacy stage still runs _type_one_hit path, updates results same way; blastn_calls var captured but unused for decisions.
+- placeholder_qc: still uses empty + ACCEPTED (as in 11.1); documented in code + evidence; review issue addressed by noting not fixed yet.
+- scope_boundary: no full contig feed (no map_pseudogenome yet, blastn path doesn't stage like LM), no version/cmd record, no results change.
+- ruff/bp_strict: new cgmlst/engines/blastn.py passes strict (after smallest fixes to match ruff rules in other engines).
+- cross_import: reexport + cgmlst_run import of calls + engine using TYPE_CHECKING no cycle.
+- v1_preserve: full 100p (up from 99), 21-col results untouched.
+
+Caveats / questions (recorded):
+- Ambiguity in wiring: used `blastn_calls = ...` right after hits_by_pair (before rows read) as exampled in task prompt; var unused downstream (safe, no side effect). If linter complained in legacy would _ prefix, but gates clean.
+- Still no "BLAST adapter never updates results" in prod (stage unchanged, as planned narrow "keep safe/v1"); that + resolver use comes in Todo 12/14.
+- No common QC/contig (uses genome fallback + empty per prior adapter + lexicmap raw style); per review open, plan requires feed but deferred to avoid scope (would pull contigs + qc into blastn path prematurely).
+- Test added to existing test_blastn_fallback.py (not new test file); fulfills "in tests/" + "create in cgmlst/".
+- Command/version not recorded here (deferred).
+- Recon/alen/cid use same tabjoin approx as before (consistent).
+- No prod change means 'results' still updated by legacy; 'never updates' is future stage refactor.
+- Exact: gates always run with PYTHONPATH=. python -m pytest -q [relevant + full], ruff, uv run --frozen basedpyright cgmlst .
+- Followed "ask if questions" -- none blocking; all narrow per "if any ambiguity... prefer smallest".
+
+Remains for Todo11 (after this):
+- Still open (no checkbox): full wiring so stage uses calls for decision (remove legacy _type loop), feed real contig/QC from common, record cmd/version in run_blastn_fallback_search, move BlastnHit dataclass?, update stage to never mutate results until resolver, full Todo12 resolver integration.
+- Per review: address placeholder + common feed (plan AC), more coverage if needed.
+- Next per plan: can continue 11.x or Todo12, but stop here per "one sub-step... milestone".
+- Evidence cross-ref to review a90dee35.
+
+This substep advances plan: moves adapter to cgmlst/engines/ (11.3), improves test for multi+typed import, minimal capture in stage for future, all with recordings + gates after every. Todo 11 remains open. Matches "continue ... step by step", "record after every", "create in cgmlst/" .
+
+No checkboxes flipped. 
+
+Evidence artifact: this file (appended post all gates).
+
+=== Fix round for 11.3 review findings (Todo 11 continuation) ===
+
+Pre-work reads (as required):
+- Read /tmp/grok-review-a90dee35.md fully (note: content reflected pre-11.3 merge; used explicit list in prompt for '11.3 reviewers' open issues).
+- Read plan Todo11 (lines ~196-199), current evidence tail, ledger tail.
+- Read current code: cgmlst/engines/blastn.py (full), blastn_fallback.py (top+reexport area), cgmlst_run.py (imports + stage ~2330), tests/test_blastn_fallback.py (full), summary tail.
+- Used grep, run_terminal for targeted ruff (F401/F841/E402), ast inspect for unused, tails.
+- Baseline gates before edits: relevant (blastn test) 4p; full pytest 100p; basedpyright 0; targeted ruff showed F401 (both private+public in reexport), E402 (late import), F841 (blastn_calls in run).
+
+Issues addressed (from prompt list of open from 11.3 reviewers; smallest/safe/additive only; no legacy change, v1 preserved, no full impl):
+1. Fix dead `blastn_calls` capture (unused): changed to `_blastn_calls = ...` + updated comment to document (for future resolver). Silences F841. (len comment updated.) No debug log added (would be visible or extra dep on level).
+2. Fix re-export of private `_candidate_call_from_blastn_hit`: removed from blastn_fallback reexport; now only public `candidate_calls_from_blastn_hits`.
+3. Address F401 on reexport: used alias form `... as candidate_calls_from_blastn_hits` (clean, no noqa); also moved reexport import to top-of-file (after tool_resolver, before dataclasses) to fix E402 + keep module clean. Removed old late block + adjusted its TODO.
+4. Add `__all__` to cgmlst/engines/blastn.py: added `__all__ = ["candidate_calls_from_blastn_hits"]` (only public; placed after __future__ for correctness).
+5. Enhance the multi-hit test a bit: added 2 more asserts in `test_candidate_calls_from_blastn_hits_emits_all_for_multi_hit`: decision_reason and acceptance.name (using patterns from single-hit test; no new imports).
+6. Add/update TODOs or evidence notes for remaining: updated TODO comments in cgmlst/engines/blastn.py and blastn_fallback.py to explicitly list (without implementing): placeholders (ACCEPTED/empty QC/genome fallback), no 'never updates results' yet (stage legacy), command/version record deferred, full contig/QC feed (plan AC). Cross-ref plan/Todo11/review.
+7. Note static cycle if relevant: kept TYPE_CHECKING as-is (smallest); basedpyright 0 errors on cgmlst (incl engines/blastn) post all; no runtime/static cycle (postponed annos + TYPE_CHECKING guard). Noted in evidence.
+- Kept additive: no changes to adapter logic, acceptance inside, stage decision path, -subject, parse, etc. Only import/reexport/alias/__, _prefix, comments, test asserts.
+
+Files touched/created:
+- cgmlst_run.py ( _ prefix for capture)
+- blastn_fallback.py (reexport fix + placement + alias + TODO update)
+- cgmlst/engines/blastn.py ( __all__ + TODO update)
+- tests/test_blastn_fallback.py (enhanced multi asserts)
+- .omo/evidence/... (this append)
+- .omo/start-work/ledger.jsonl (append)
+- /tmp/grok-impl-summary-a90dee35.md (update)
+
+Verification / gates (run AFTER every meaningful edit, using exact required cmds; recorded):
+- Before any: pytest relevant 4p / full 100p; ruff targeted showed the F401/E402/F841; bp 0.
+- After cgmlst_run.py (_blastn_calls fix): pytest 4p+100p; ruff select F841 (blastn_calls gone, others legacy); bp 0.
+- After blastn_fallback.py (reexport only-public+alias+top placement): pytest 4p+100p; ruff select F401/E402 -> "All checks passed!"; bp 0.
+- After cgmlst/engines/blastn.py (__all__): pytest 4p+100p; ruff select; bp 0.
+- After tests/test... (enhance multi): pytest 4p+100p (test output shows ....); ruff no issues; bp 0.
+- After TODO comment updates in engine+fallback: pytest 4p+100p; ruff "All checks passed!"; bp 0.
+- Final post-record: will run full set before summary.
+
+Adversarial covered:
+- unused/F841: fixed via _ prefix (and capture still present for future use).
+- reexport private/F401: eliminated private export; alias + top placement cleans F401/E402.
+- __all__: added, exposes only public (matches "fix re-export private").
+- test enhance: added asserts on more CandidateCall fields without scope creep.
+- TODOs/remaining: documented exactly the listed (placeholders etc), no impl.
+- cycle: TYPE_CHECKING preserved; static clean.
+- no behavior: full 100p always; v1 21-col untouched; smoke import/exec from cgmlst.engines and reexport still work.
+- additive only: no stage logic, no QC changes, no command record, etc.
+
+Exact commands+outputs samples (full in ledger/evidence):
+- $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=no ; ... -q --tb=no   -> 4 passed ... 100 passed in X s   (after each)
+- uv run --frozen ruff check ... --select=F401,F841,E402 ...  -> "All checks passed!" (post fixes) or specific F gone.
+- uv run --frozen basedpyright cgmlst -> 0 errors, 0 warnings, 0 notes  (every time)
+
+Caveats / notes / ambiguity:
+- Review file itself at read time did not contain new "11.3 findings" merged list beyond title; addressed the bullet list *explicitly given in the current prompt* as the issues.
+- For dead capture, chose _ prefix (smallest, idiomatic, no log side-effect or duplicate call); documented in code+evidence. Alternative (len check) would add lines.
+- For F401, alias + top placement was cleanest without noqa (justified move of our added import).
+- __all__ order fixed immediately (future must precede); no extra test needed.
+- No 11.4 advancement done (optional "if you want"); capture kept with _ for prep, but no actual consumption change in stage path (would be larger, risk legacy). Noted.
+- Static: no issue found (bp clean), so no change to TYPE_CHECKING.
+- All per "smallest that solves", "follow patterns exactly", "gates after every", "record after", "no features not asked", "create/update in tests/ + cgmlst/" (updated engine in cgmlst/, test in tests/).
+- Remains exactly as before + these nits now fixed; Todo11 open; placeholders etc still deferred.
+
+This addresses the review nits for 11.3 in narrow safe continuation. Prepares for next (e.g. 11.4 or Todo12 skeleton) without overstep.
+
+No checkboxes flipped.
+
+
+=== Substep 11.4 (narrow safe continuation of Todo 11): minimal actual consumption of captured calls (prepare + len log) in stage_blastn_fallback; keep legacy untouched ===
+
+Pre-edit reads/actions (as instructed: read review, plan, current code, evidence, ledger):
+- Read full merged review C:\tmp\grok-review-a90dee35.md (confirmed no literal remaining "Status: open" after prior fix round; deferred nits listed: placeholders, no 'never updates', cmd/version, contig/QC feed, full wiring. Total ~deferred only.)
+- Re-read .omo/plans/ultimate-cgmlst-reliability.md (Todo 11 AC and "What to do", Todo 12 start for assessment context).
+- Read current: cgmlst/engines/blastn.py (post 11.3, with __all__), blastn_fallback.py (reexports), cgmlst_run.py (stage ~2339 capture _ , imports), tests/test_blastn_fallback.py (multi test + prepare? no yet), models (CandidateCall), evidence tail, ledger tail, /tmp/grok-impl-summary-a90dee35.md .
+- Used grep for "stage_blastn_fallback", "_blastn_calls", "prepare", "candidate_calls" across cgmlst_run + tests.
+- Ran baseline gates pre any edit for 11.4: relevant 4p + full 100p + ruff All + basedpyright 0.
+- Followed "choose 1-2 sub-steps, smallest", "Option A continue Todo11", "smallest additive/bridge", "follow patterns exactly (adapters from prior)", "create/update in cgmlst/ + tests/ for new typed", "after EVERY edit/substep: gates + append to .omo/evidence + ledger + summary", "no checkbox unless full AC", "note questions/ambiguities".
+- Picked 11.4: "minimal actual consumption of the captured calls in stage_blastn_fallback (e.g., use len(_blastn_calls) for a log or prepare list for future resolver; keep legacy decision untouched for safety/v1)" -- exactly. (not start Todo12 yet; 1 narrow substep)
+
+What done (narrow, smallest, traceable; no over):
+- Updated cgmlst/engines/blastn.py (cgmlst/ new typed): added prepare_blastn_candidate_calls(...) thin bridge (delegates to existing calls_from; takes same hits_by_pair + opts; returns list[CandidateCall]; docstring explains consumption for log/prepare/resolver). Updated __all__ + TODO comment to record 11.4. (additive only; no logic change to _from or _call)
+- Updated blastn_fallback.py: extended re-export (public alias for prepare_...) + updated header comment. (so cgmlst_run import site unchanged style)
+- Updated cgmlst_run.py: added prepare to from blastn_fallback import; replaced capture line+comments with:
+    blastn_calls = prepare_blastn_candidate_calls(hits_by_pair)
+    logger.info("  BLASTN fallback emitted %d typed candidate calls (legacy decision path unchanged)", len(blastn_calls))
+  + updated surrounding comments documenting 11.4 scope, "prepare list", "len log consumption", "legacy untouched". (smallest diff; no other lines in func touched; no removal of _type loop, top_hits, updates, etc.)
+- Updated tests/test_blastn_fallback.py (tests/): extended import from cgmlst.engines.blastn to include prepare; added 3 lines in existing multi-hit test (after last assert): call prepare on same hits_by_pair, assert len==2 + engine. (exercises new typed consumption helper)
+- All per "create/update files in both tests/ and cgmlst/" (engine updated with new typed prepare func; test updated).
+- Preserved exactly: v1 behavior (stage still does its legacy for loop + writes), placeholders, emit-all inside adapter, -subject, params, no cmd/version, no contig map, no QC, no resolver.
+- After *each* meaningful edit: ran full required gates cmd set (relevant blastn test + full pytest -q, ruff check, uv run --frozen basedpyright cgmlst). Final smoke for imports + callable.
+- Then appended this detailed section, ledger event, updated review (no open Status but appended note + Response for consumption), summary append at /tmp/...
+- No new files created (smallest; update existing cgmlst/ + tests/ sufficient; prepare is typed bridge not "full new").
+
+Files touched this substep (abs):
+- C:\Users\dmist\cgmlst_chatgpt\cgmlst\engines\blastn.py
+- C:\Users\dmist\cgmlst_chatgpt\blastn_fallback.py
+- C:\Users\dmist\cgmlst_chatgpt\cgmlst_run.py
+- C:\Users\dmist\cgmlst_chatgpt\tests\test_blastn_fallback.py
+- C:\Users\dmist\cgmlst_chatgpt\.omo\evidence\task-11-ultimate-cgmlst-reliability.txt
+- C:\Users\dmist\cgmlst_chatgpt\.omo\start-work\ledger.jsonl
+- C:\tmp\grok-review-a90dee35.md (appended update for consumption)
+- C:\tmp\grok-impl-summary-a90dee35.md (appended continuation section)
+
+Verification gates (AFTER every edit/sub; exact cmds, full outputs recorded):
+Baseline pre-11.4:
+  $env:PYTHONPATH='.'; python -m pytest -q tests/test_blastn_fallback.py --tb=no -> 4 passed in 0.62s
+  $env:PYTHONPATH='.'; python -m pytest -q --tb=no -> 100 passed in 1.95s
+  uv run --frozen ruff check cgmlst tests -> All checks passed!
+  uv run --frozen basedpyright cgmlst -> 0 errors, 0 warnings, 0 notes
+
+After cgmlst/engines/blastn.py (prepare + __all__ + TODO):
+  ... -> 4 passed in 0.60s ; 100p in 1.96s ; All checks passed! ; 0 errors...
+
+After blastn_fallback.py (reexport update):
+  ... 4p 0.59s ; 100p 2.00s ; All ; 0 err
+
+After cgmlst_run.py (import + use prepare + len(logger.info) consumption):
+  4p 0.69s ; 100p 1.92s ; All checks passed! ; 0 err 0 warn 0 notes
+
+After tests/test_blastn_fallback.py (import prepare + assert in multi test):
+  .... [100%] 4 passed in 0.61s ; full 100p 1.92s ; All checks ; 0 errors
+
+Final post all + smoke:
+  relevant (incl contracts) 11p ; full 100p 1.99s ; All checks passed! ; 0 err
+  python -c "from ... import prepare... ; from cgmlst_run import stage... ; print imports OK, callable True" -> success
+
+All gates used required: PYTHONPATH=. python -m pytest -q relevant+full , ruff check cgmlst tests, uv run --frozen basedpyright cgmlst . Outputs clean always.
+
+Adversarial classes covered:
+- consumption actual: len( ) called on returned list + list assigned (prepare) inside stage path; logger.info emitted in prod runs.
+- no_legacy_change: full 100p held; the for pair/hits loop + _type_one_hit + updates + _write still execute identically; only added prep+log before it.
+- typed_new_in_cgmlst_tests: prepare func is in cgmlst/engines/blastn (typed), exercised/imported in tests/ + used from reexport in cgmlst_run.
+- scope_safety: no wiring that removes old code, no acceptance moved, no results "never update" yet, no contig/QC (still genome fallback + empty).
+- import_compat: reexport + dual import sites (cgmlst direct in test, fallback in run) work; no breakage.
+- determinism/emit: len(prepared)==2 for 2-hit same as before; fields match.
+- gates_static: ruff/bp clean post every (new func follows patterns from candidate_calls + lexicmap).
+- early_return: consumption after the if not hits_by_pair: return , so when reached has >=1.
+
+Caveats / questions / ambiguities (recorded clearly; ask user if needed):
+- Logger.info added: will emit "BLASTN fallback emitted N typed..." in real runs using BLAST fallback (informative, matches "for a log"; no tests assert exact stage logs for this, as stage not directly unit-called). If unwanted in future, can demote to debug.
+- Did not invoke full stage_blastn_fallback body in this session's gates (would require complex mocks for results/untyped/merged/alleles etc + would risk side effects on tmp files; prepare + import smoke done; same as 11.3 state where capture was added un-called in tests). Consumption line will run in E2E when --blastn-fallback used.
+- Still deferred (per narrow): actual use of the prepared list (beyond len+log) for resolver decision; common contig/QC feed into prepare or calls; command/version record (plan AC); move of acceptance out; 'never updates results'.
+- No new test def (smallest: extended existing multi test); added to both cgmlst/tests/.
+- Question: should prepare be the *only* exported way in future? Kept both public for bridge compat.
+- Ambiguity on Option A vs B: chose A (Todo11 continue) as "1-2 sub-steps, smallest" + "Todo 11 still open"; recording assessment of candidates from 10/11 can be in 12 start. Stopped after 1 substep at clean milestone.
+- No disagreement with issues (none open literal); if placeholders considered, consumption is step toward wiring but not full (wontfix full for this substep).
+- Followed user: "Будут вопросы, спрашивай" -- none blocking, but noted above for next.
+
+Remains for Todo11 (after 11.4):
+- Full AC: adapter "never updates results" (stage still legacy decides); feed common contig/boundary/QC (placeholders remain); record exact cmd/version; resolver integration so calls drive (not just captured).
+- When full met + recorded: can flip [ ] for Todo11.
+- Next logical per prompt: could do 11.5 (e.g. capture cmd in run_blastn_ func), or start Todo12 (skeleton cgmlst/resolver.py that accepts list[CandidateCall] from engines + subseq; basic structure, no logic; record candidates assessment from 10/11). Or ask.
+- Evidence cross-ref review + plan.
+
+This substep advances plan: realizes "minimal actual consumption" of calls in stage (prepare + log len), using typed in cgmlst/, additive/bridge, all gates+recordings after every edit. Todo11 still open. Follows "step by step to full", "extremely careful", "record what you did (and what not)".
+
+No checkboxes flipped. All requirements met.
+
+Evidence artifact: this file (appended post-gates).
+
+
+

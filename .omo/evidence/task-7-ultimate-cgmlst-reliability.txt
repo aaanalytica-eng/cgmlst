@@ -1,0 +1,72 @@
+Task 7: Implement one alignment-based boundary and QC engine
+Date: 2026-07-10
+Workspace: C:\Users\dmist\cgmlst_chatgpt
+
+Scope performed
+- Added cgmlst/alignment.py with deterministic global reference-to-candidate
+  alignment evidence and CIGAR/indel metrics.
+- Added cgmlst/qc.py with strict reference-relative target QC.
+- Added tests/test_alignment_qc.py.
+- Did not switch cgmlst_run.py to the new QC engine yet; legacy CLI behavior is
+  preserved until later pipeline integration todos.
+
+Implemented behavior
+- Exact known CDS target passes strict QC.
+- Final identity must meet min_identity; default is 90%.
+- Reconstructed reference coverage is represented by the alignment and is 100%
+  for full global reference alignment.
+- Length tolerance is reference length +/-9 bp, not known-allele length.
+- Candidate sequence alphabet must be A/C/G/T.
+- CIGAR-derived frame QC rejects both net indels not divisible by 3 and
+  compensated +1/-1 single-base indels.
+- CDS targets require valid start, stop and no internal stops.
+- Fragment targets skip only codon checks; identity, coverage, length,
+  ambiguity and frame checks still apply.
+
+Changed files
+- cgmlst/alignment.py
+- cgmlst/qc.py
+- tests/test_alignment_qc.py
+
+Command evidence
+1. PYTHONPATH=. python -m pytest -q tests/test_alignment_qc.py tests/test_contig_staging.py tests/test_schema_policy.py
+   Result: PASS
+   Output: 15 passed in 1.04s
+2. ruff check cgmlst tests/test_alignment_qc.py
+   Result: PASS
+   Output: All checks passed!
+3. uv run --frozen basedpyright cgmlst
+   Result: PASS
+   Output: 0 errors, 0 warnings, 0 notes
+4. PYTHONPATH=. python -m pytest -q
+   Result: PASS
+   Output: 87 passed in 2.25s
+5. ruff check cgmlst tests
+   Result: PASS
+   Output: All checks passed!
+6. uv run --frozen basedpyright cgmlst
+   Result: PASS
+   Output: 0 errors, 0 warnings, 0 notes
+
+Manual QA / contract checks
+- Exact CDS CIGAR is 30= and passes.
+- +9 bp in-frame candidate passes length/frame; +10 bp fails length.
+- Ambiguous N fails even with full alignment.
+- Same-length compensated +1/-1 indels fail frame QC via CIGAR-derived indel
+  runs.
+- Fragment sequence without CDS start/stop passes codon-skipped checks.
+- Low identity fails before otherwise passing checks.
+- Production modules remain below 250 pure LOC:
+  alignment.py 131, qc.py 104.
+
+Adversarial QA
+- malformed_input: PASS via ambiguity, +10 length and compensated indel tests.
+- stale_state: PASS. Tests use deterministic synthetic sequences.
+- misleading_success_output: PASS. Focused and full commands are recorded.
+- dirty_worktree: PASS with caveat. Workspace has no .git directory; changed
+  files are listed explicitly.
+
+Review caveat
+- Agent restart failed because the agent thread limit was reached. This todo was
+  implemented locally and should be independently re-reviewed when subagents are
+  available.

@@ -1,0 +1,16 @@
+>b001|allele=1|case=exact_known
+ATGAAACCCGGGTTTAAACCCGGGTTTTAA
+>b002|allele=1|case=one_snp_novel
+ATGCCCAAAGGGTTTCCCAAAGGGTTTTAA
+>b003|allele=1|case=reverse_strand
+ATGGCTTACGGACTTAACGTCCGATTCTAA
+>b004|allele=1|case=near_contig_edge
+ATGTTACGCAAGGGTTCCAATGACCTGTAA
+>b005|allele=1|case=cross_spacer_join
+ATGCAGTTCGACGGATACAACCGTGCTTAA
+>b006|allele=1|case=compensated_indel
+ATGGAATCCGTTAACGGCTTACGGACTTAA
+>b007|allele=1|case=paralog_two_copy
+ATGAACGGTCCATTCGAACGTTACGGCTAA
+>b008|allele=1|case=missing_control
+ATGTCCGGAAACCTTGACTGCAAGGTTTAA

@@ -1,0 +1,35 @@
+Task: 9. Convert LexicMap pass1 into a lossless candidate producer
+Session: codex:desktop-local
+
+Changed files:
+- cgmlst/models.py
+- cgmlst/_candidate_contracts.py
+- cgmlst/engines/__init__.py
+- cgmlst/engines/lexicmap.py
+- cgmlst/engines/lexicmap_rows.py
+- cgmlst/engines/lexicmap_ledger.py
+- tests/test_lexicmap_candidate_producer.py
+
+Implemented:
+- Added a LexicMap pass1 adapter that reads one search TSV once per batch and emits one CandidateCall per HSP.
+- Preserved raw pident/qcov/bitscore in CandidateCall and candidate ledger parsing.
+- Added typed handling for malformed rows as rejected evidence instead of crashing the batch.
+- Enforced pseudogenome-to-contig mapping through the contig staging boundary; cross-spacer HSPs are retained as rejected evidence.
+- Added candidate ledger v1 serialization for emitted evidence.
+
+Verification:
+- PYTHONPATH=. python -m pytest -q tests/test_lexicmap_candidate_producer.py -> 3 passed
+- ruff check cgmlst/engines cgmlst/models.py cgmlst/_candidate_contracts.py tests/test_lexicmap_candidate_producer.py -> passed
+- uv run --frozen basedpyright cgmlst -> 0 errors
+- PYTHONPATH=. python -m pytest -q -> 94 passed
+- ruff check cgmlst tests -> passed
+
+Adversarial coverage:
+- malformed_input: invalid numeric coordinates become parse_error rejected evidence and still round-trip through the ledger.
+- stale_state: candidate ids include run id, batch id, row index and raw row cells.
+- misleading_success_output: instrumentation records exactly one TSV read and total emitted rows.
+- dirty_worktree: workspace is not a git repo; changed files listed here.
+- cross_boundary_hit: HSP crossing the spacer is preserved as rejected evidence with REJECTED_CONTIG_BOUNDARY.
+
+Caveat:
+- This implements the new adapter and contract surface only; the large legacy cgmlst_run.py stage_type path still needs later Todo 14 orchestration integration.

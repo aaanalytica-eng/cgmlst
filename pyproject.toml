@@ -1,0 +1,130 @@
+[project]
+name = "cgmlst-chatgpt"
+version = "0.1.0"
+description = "Compatibility-first cgMLST pipeline tooling."
+readme = "files/README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4==4.14.3",
+    "biopython==1.87",
+    "lmdb==2.2.1",
+    "lxml==6.1.1",
+    "parasail==1.3.4",
+    "requests==2.32.5",
+    "tqdm==4.67.1",
+    "urllib3==2.6.1",
+]
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.21",
+    "pytest==9.0.2",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+    "--strict-config",
+    "--strict-markers",
+]
+markers = [
+    "e2e: marks tests that require end-to-end pipeline surfaces.",
+    "benchmark: marks scientific concordance or performance benchmark tests.",
+    "tool_required: marks tests that require external binaries or native tools.",
+]
+
+[tool.basedpyright]
+typeCheckingMode = "all"
+pythonVersion = "3.11"
+pythonPlatform = "All"
+include = ["cgmlst"]
+exclude = [
+    "**/__pycache__",
+    "**/.venv",
+    "**/.venv_wsl",
+    "**/build",
+    "**/dist",
+]
+reportUnnecessaryTypeIgnoreComment = "error"
+reportUnusedVariable = "error"
+reportMissingParameterType = "error"
+reportPrivateUsage = "error"
+reportImplicitOverride = "none"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["cgmlst", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812",
+    "CPY001",
+    "D203",
+    "D213",
+    "FBT001",
+    "FBT002",
+    "FIX002",
+    "ISC001",
+    "TD002",
+    "TD003",
+]
+fixable = ["ALL"]
+unfixable = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_c2_multi_allele_candidates_v2.py" = ["D100", "D103", "FBT003", "INP001", "PLR2004", "S101", "S324", "TC003"]
+"cgmlst/contracts.py" = ["SIM905"]
+"tests/test_alleles_guard_v2.py" = ["D100", "D103", "INP001", "S101"]
+"tests/test_blastn_stage_resolver_ignore_v2.py" = ["D100", "D103", "INP001", "PLR0913", "S101", "SLF001"]
+"tests/test_resolver_v2.py" = ["D100", "D103", "INP001", "PLR0913", "S101"]
+"tests/test_alignment_qc.py" = ["ALL"]
+"tests/test_blastn_fallback.py" = ["ALL"]
+"tests/test_candidate_audit.py" = ["ALL"]
+"tests/test_colab_cli_config.py" = ["ALL"]
+"tests/test_colab_cli_launcher.py" = ["ALL"]
+"tests/test_colab_job_runtime.py" = ["ALL"]
+"tests/test_colab_job_wait.py" = ["ALL"]
+"tests/test_colab_resume_options.py" = ["ALL"]
+"tests/test_contig_staging.py" = ["ALL"]
+"tests/test_contract_baseline.py" = ["ALL"]
+"tests/test_contracts_v2.py" = ["ALL"]
+"tests/test_lexicmap_candidate_producer.py" = ["ALL"]
+"tests/test_lexicmap_search_threshold.py" = ["ALL"]
+"tests/test_lexicmap_timeout.py" = ["ALL"]
+"tests/test_merge_novel_overlays.py" = ["ALL"]
+"tests/test_multi_allele_reference_representatives.py" = ["ALL"]
+"tests/test_multi_allele_search_plan.py" = ["ALL"]
+"tests/test_novel_fasta_overlay.py" = ["ALL"]
+"tests/test_paralog_dedup.py" = ["ALL"]
+"tests/test_pass1_reference.py" = ["ALL"]
+"tests/test_prepare_cgmlst_pass1.py" = ["ALL"]
+"tests/test_profile_matrix_strict_calls.py" = ["ALL"]
+"tests/test_project_tooling.py" = ["ALL"]
+"tests/test_rescue_literal_sequence.py" = ["ALL"]
+"tests/test_results_remap_conflicts.py" = ["ALL"]
+"tests/test_schema_policy.py" = ["ALL"]
+"tests/test_seqsphere_length_qc.py" = ["ALL"]
+"tests/test_state.py" = ["ALL"]
+"tests/test_subseq_rescue_ambiguity.py" = ["D100", "D103", "FBT003", "PLR2004", "S101", "S324", "TC003"]
+"tests/test_synthetic_fixture_validation.py" = ["ALL"]
+"tests/test_tool_resolver.py" = ["ALL"]
+"tests/test_untyped_no_hsp_pairs.py" = ["ALL"]
+"tests/test_validate_locus_mapping.py" = ["ALL"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+docstring-code-format = true
+docstring-code-line-length = "dynamic"
+

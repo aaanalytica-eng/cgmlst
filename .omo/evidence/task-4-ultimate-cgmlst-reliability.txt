@@ -1,0 +1,39 @@
+Todo 4 synthetic fixtures evidence
+=================================
+
+Status: complete.
+
+Scope:
+- Added deterministic synthetic fixture scaffolding under tests/fixtures/synthetic_cgmlst/.
+- Added tests/test_synthetic_fixture_validation.py.
+- Did not edit production runtime files or cgmlst package files.
+- Metadata is the source of truth for expected statuses and MD5/SHA256 values.
+- Fixture data is sanitized, ASCII-only, offline, and contains no user paths or network URLs.
+
+Verification:
+- Command: PYTHONPATH=. pytest -q tests/test_synthetic_fixture_validation.py
+  Result on PowerShell: failed before pytest because POSIX-style PYTHONPATH=. is not a PowerShell command.
+- Command: $env:PYTHONPATH='.'; pytest -q tests/test_synthetic_fixture_validation.py
+  Result: 3 passed in 0.12s
+- Command: $env:PYTHONPATH='.'; pytest -q tests/test_synthetic_fixture_validation.py tests/test_contract_baseline.py
+  Result: 9 passed in 0.79s
+- Command: Get-ChildItem -Recurse tests/fixtures/synthetic_cgmlst -File | Measure-Object -Property Length -Sum
+  Result: Count 22, Sum 11143 bytes, budget 25000 bytes.
+- Command: (Get-Content tests/test_synthetic_fixture_validation.py | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') }).Count
+  Result: 174 pure lines.
+
+Adversarial QA:
+- malformed_input: test_corrupted_fixture_hash_fails_validation mutates a golden SHA256 and proves validation fails with SyntheticFixtureValidationError.
+- stale_state: validator parses metadata, FASTA and CSV directly; it never consumes runtime output.
+- misleading_success_output: exact executable commands and results are recorded above, including the PowerShell syntax caveat.
+
+Post-claim local verification
+- Command: PYTHONPATH=. python -m pytest -q tests/test_project_tooling.py tests/test_contract_baseline.py tests/test_contracts_v2.py tests/test_synthetic_fixture_validation.py
+  Result: 17 passed in 0.86s
+- Command: PYTHONPATH=. python -m pytest -q
+  Result: 72 passed in 2.03s
+
+Review caveat:
+- Independent subagent gate review for Todo 4 was started but hit the Codex
+  usage limit before returning a verdict. The fixture tests pass locally and
+  should be independently re-reviewed when subagents are available.

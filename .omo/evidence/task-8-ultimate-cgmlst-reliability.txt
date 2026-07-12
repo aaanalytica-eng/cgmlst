@@ -1,0 +1,30 @@
+Task: 8. Add transactional local state and durable batch checkpoints
+Session: codex:desktop-local
+
+Changed files:
+- cgmlst/state.py
+- cgmlst/state_schema.py
+- tests/test_state.py
+
+Implemented:
+- Added SQLite run-state identity, batch, genome, final_call, novel_reference, export and checkpoint tables.
+- Added atomic batch commit with preflight invariants for empty batches and genomes missing final calls.
+- Added hash-verified checkpoint snapshots with newest-valid restore fallback.
+- Split SQLite DDL into cgmlst/state_schema.py to keep state.py under the 250 pure-LOC ceiling.
+
+Verification:
+- PYTHONPATH=. python -m pytest -q tests/test_state.py -> 4 passed
+- ruff check cgmlst tests/test_state.py -> passed
+- uv run --frozen basedpyright cgmlst -> 0 errors
+- PYTHONPATH=. python -m pytest -q -> 91 passed
+- ruff check cgmlst tests -> passed
+
+Adversarial coverage:
+- malformed_input: empty batch, empty final calls, genome without final call and corrupt newest checkpoint are covered.
+- stale_state: run semantic identity mismatch is rejected before reuse.
+- misleading_success_output: checkpoint restore verifies the SQLite snapshot SHA-256 before accepting it.
+- dirty_worktree: workspace is not a git repo; evidence records exact touched files.
+- repeated_interruptions: durable checkpoint restore chooses the newest valid snapshot when a later one is corrupt.
+
+Caveat:
+- Independent subagent review remains unavailable because the agent thread limit was reached.

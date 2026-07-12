@@ -1,0 +1,7 @@
+# Sanitized synthetic archive v2 member inventory. No user paths or data.
+synthetic_cgmlst_v2/archive_manifest.json
+synthetic_cgmlst_v2/run_manifest.json
+synthetic_cgmlst_v2/results.tsv.gz
+synthetic_cgmlst_v2/candidate_ledger.tsv.gz
+synthetic_cgmlst_v2/novel_alleles.tsv
+synthetic_cgmlst_v2/novel_overlay/b002.fasta

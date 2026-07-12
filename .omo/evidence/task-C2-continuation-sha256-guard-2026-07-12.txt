@@ -1,0 +1,57 @@
+task-C2 continuation slice: bridge fail-closed on malformed sequence_sha256
+Date: 2026-07-12
+Plan: .omo/plans/ultimate-cgmlst-continuation-agent-spec.md (C2) + ultimate-cgmlst-reliability.md (Todo 10)
+
+Context / reconciliation (authoritative over optimistic ledger):
+- Latest C2 artifacts (11:01-11:23) postdate the ledger tail (12:21 prior day) and were NOT logged.
+- .omo/evidence/task-C2-...-gate-review.md verdict = REJECT. Confirmed against live code.
+- This slice closes ONE of the gate-review blockers only: bridge accepted truthy-but-invalid
+  sequence_sha256 (malformed-evidence acceptance). Other blockers remain open (pre-resolver
+  lookup/QC/registration in stage_pass2/pass3; real input_sha256 in the stage path; contig vs
+  pseudogenome coords; overfit stage tests). Todo10/C2 checkbox stays UNCHECKED.
+
+Change (smallest, no behavior change to real production):
+- cgmlst/engines/lexicmap.py candidate_call_from_subseq_evidence: has_alignment now requires
+  _is_sha256_hex(sequence_sha256) instead of bool(sequence_sha256).
+- Added _is_sha256_hex helper + _SHA256_HEX_LEN=64 constant.
+- Verified production writer cgmlst_run.py:747 always emits hashlib.sha256(seq).hexdigest()
+  (valid 64-char lowercase hex), so real accepted candidates are unaffected.
+- tests/test_c2_multi_allele_candidates_v2.py: added failing-first test
+  test_bridge_rejects_malformed_sequence_sha256; corrected overfit fixture in
+  test_749_via_real_plan_and_combine to a real sha256 digest (was "s749"+"0"*56).
+
+RED -> GREEN:
+- RED: pytest tests/test_c2_multi_allele_candidates_v2.py::test_bridge_rejects_malformed_sequence_sha256
+       -> FAILED: assert <Acceptance.ACCEPTED> is <Acceptance.REJECTED> (bridge accepted bad sha256).
+- GREEN: same test -> passed. C2 file -> 9 passed.
+
+SURFACE (real bridge invocation, python -c):
+- prod-like valid evidence  -> acceptance=accepted, selected=True
+- malformed sequence_sha256  -> acceptance=rejected, selected=False, reason=invalid_coordinates
+
+Quality gates:
+- Full fast suite: PYTHONPATH=. python -m pytest -q -m "not e2e and not benchmark" -> 143 passed.
+- uv run --frozen ruff check cgmlst tests -> All checks passed!
+- uv run --frozen basedpyright cgmlst -> 0 errors, 0 warnings, 0 notes.
+- python -m py_compile cgmlst_run.py blastn_fallback.py cgmlst/engines/lexicmap.py -> OK.
+- lsp_diagnostics tool unavailable (MCP connection closed); basedpyright + ruff cover static checks.
+
+Files changed (SHA-256 prefix, post-change):
+- cgmlst/engines/lexicmap.py = 8AF2019A2D3C8BCE
+- tests/test_c2_multi_allele_candidates_v2.py = A43EA44B53DA1485
+
+Reviewer gate: BLOCKED this turn. task(...) delegation returns "Account balance is insufficient".
+No independent `confirmed` verdict obtained; per plan the C2/Todo10 checkbox is NOT flipped.
+
+Adversarial classes:
+- malformed_input: covered (non-hex digit + wrong length rejected).
+- misleading_success_output: RED/GREEN + real-surface both captured; not tests-only.
+- stale_state: reconciled live code vs optimistic ledger; gate-review REJECT treated as authoritative.
+- scope_boundary: single bridge validation blocker; no stage rewrite; no checkbox flip.
+- subagent_gate: independent reviewer unavailable (balance); recorded, not faked.
+
+Next open C2 blockers (for the next turn / reviewer availability):
+1. Move allele lookup / QC gate / novel registration out of stage_pass2/pass3 to after resolver.
+2. Thread real input_sha256 + SchemaIdentity into the production subseq path.
+3. Map pseudogenome intervals to original contig coords (consume cgmlst/contigs.py) instead of contig=genome.
+4. Replace remaining overfit stage tests with real fake-LexicMap stage coverage.

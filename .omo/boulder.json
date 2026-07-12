@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "active_work_id": "ultimate-cgmlst-reliability",
+  "works": {
+    "ultimate-cgmlst-reliability": {
+      "work_id": "ultimate-cgmlst-reliability",
+      "active_plan": ".omo/plans/ultimate-cgmlst-reliability.md",
+      "plan_name": "ultimate-cgmlst-reliability",
+      "session_ids": [
+        "codex:desktop-local"
+      ],
+      "status": "active",
+      "worktree_path": null
+    }
+  }
+}

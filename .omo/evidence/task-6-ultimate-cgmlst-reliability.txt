@@ -1,0 +1,66 @@
+Task 6: Generate schema policy, fingerprint and preflight doctor
+Date: 2026-07-10
+Workspace: C:\Users\dmist\cgmlst_chatgpt
+
+Scope performed
+- Added cgmlst/schema.py with schema policy construction, deterministic
+  fingerprinting and schema_doctor locus-order checks.
+- Extended prepare_cgmlst.write_manifest so prepared resources emit
+  schema_policy.json and schema_fingerprint when ref_loci.csv, Pass1 FASTA and
+  allele FASTA resources are available.
+- Added tests/test_schema_policy.py.
+
+Implemented behavior
+- SchemaPolicy records policy version, schema code/name, translation table 11
+  and per-locus reference length/target type.
+- Fingerprint input includes stable policy JSON plus ordered ref_loci.csv,
+  Pass1 FASTA and canonical allele FASTA path/size/SHA-256 values.
+- schema_doctor rejects locus-order mismatch between ref_loci.csv, policy and
+  Pass1 FASTA before typing.
+- prepare_cgmlst resource_manifest.json now carries manifest_version=2,
+  schema_policy_json and schema_fingerprint when policy creation succeeds.
+
+Changed files
+- cgmlst/schema.py
+- prepare_cgmlst.py
+- tests/test_schema_policy.py
+
+Command evidence
+1. PYTHONPATH=. python -m pytest -q tests/test_schema_policy.py tests/test_prepare_cgmlst_pass1.py tests/test_pass1_reference.py
+   Result: PASS
+   Output: 14 passed in 0.98s
+2. ruff check cgmlst tests/test_schema_policy.py
+   Result: PASS
+   Output: All checks passed!
+3. uv run --frozen basedpyright cgmlst
+   Result: PASS
+   Output: 0 errors, 0 warnings, 0 notes
+4. PYTHONPATH=. python -m pytest -q
+   Result: PASS
+   Output: 81 passed in 2.05s
+5. ruff check cgmlst tests
+   Result: PASS
+   Output: All checks passed!
+6. uv run --frozen basedpyright cgmlst
+   Result: PASS
+   Output: 0 errors, 0 warnings, 0 notes
+
+Manual QA / contract checks
+- Rebuilding the same policy yields the same fingerprint.
+- Editing a canonical allele FASTA changes the fingerprint.
+- Pass1 locus mismatch raises SchemaPolicyError.
+- prepare_cgmlst.write_manifest writes schema_policy.json and embeds the same
+  fingerprint in resource_manifest.json.
+
+Adversarial QA
+- malformed_input: PASS via missing/mismatched Pass1 locus and schema-doctor
+  tests.
+- stale_state: PASS. Fingerprint uses file sizes and SHA-256 from source
+  resources, excluding derived LMDB.
+- misleading_success_output: PASS. Focused and full commands are recorded.
+- dirty_worktree: PASS with caveat. Workspace has no .git directory; changed
+  files are listed explicitly.
+
+Review caveat
+- Independent subagent review is unavailable because Codex subagents hit the
+  account usage limit. This should be re-reviewed when subagents are available.

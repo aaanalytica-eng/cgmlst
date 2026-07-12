@@ -1,0 +1,16 @@
+task-10 evidence (via C2 continuation)
+
+See task-C2-...txt for full.
+
+Summary of implementation matching Todo10 AC:
+- Moved to LexicMap engine layer: yes (bridge + search stats parse).
+- Deterministic farthest-first by length: kept in multi_allele, tested.
+- Chunk remaining for 750: tested, 749 in ledger/calls.
+- No synthetic PASS/SKIP, no clear coords: asserts + code guards in bridge/derive.
+- Preserve multiplicity: combine all, two exact -> 2 cand + PARALOG.
+- Ledger per batch even pre state: yes in stages.
+- Compat adapters: yes, derive + write driven by cand, not direct found mut.
+- Focused + fake: C2 test + stage mocks of CLI.
+
+Commands recorded in C2 evidence.
+All per Must/MustNOT.

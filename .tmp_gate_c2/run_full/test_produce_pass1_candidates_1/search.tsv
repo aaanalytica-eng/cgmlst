@@ -1,0 +1,2 @@
+query	sgenome	sstart	send	sstr	pident	qcovHSP	bitscore	qlen	alenHSP	qstart	qend
+LOC_A	g1	8	10005	+	97.000	100.000	40.0	9998	9998	1	9998

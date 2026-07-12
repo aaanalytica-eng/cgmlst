@@ -1,0 +1,6 @@
+# Sanitized synthetic archive v1 member inventory. No user paths or data.
+synthetic_cgmlst_v1/results.tsv.gz
+synthetic_cgmlst_v1/ref_loci.csv
+synthetic_cgmlst_v1/pass1_reference.fasta
+synthetic_cgmlst_v1/novel_overlay/b002.fasta
+synthetic_cgmlst_v1/manifest_legacy.txt

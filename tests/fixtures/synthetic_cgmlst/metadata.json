@@ -1,0 +1,207 @@
+{
+  "fixture_version": 1,
+  "description": "Deterministic sanitized cgMLST micro-schema for contract and validator tests.",
+  "size_budget_bytes": 25000,
+  "schema": {
+    "loci": [
+      {
+        "locus": "b001",
+        "allele_id": "1",
+        "reference_header": "b001|allele=1|case=exact_known",
+        "allele_fasta": "alleles/b001.fasta",
+        "sequence": "ATGAAACCCGGGTTTAAACCCGGGTTTTAA",
+        "md5": "0c1ab009a92c5dcba07c4c68f49ec008",
+        "sha256": "8befebad88ca7b661fa878fb78e0f4d39bbb3e53b5d66ac540f05d1a54561747"
+      },
+      {
+        "locus": "b002",
+        "allele_id": "1",
+        "reference_header": "b002|allele=1|case=one_snp_novel",
+        "allele_fasta": "alleles/b002.fasta",
+        "sequence": "ATGCCCAAAGGGTTTCCCAAAGGGTTTTAA",
+        "md5": "c01c573aaeb9ffa9dbc546a7d830abfa",
+        "sha256": "c6328a70c6beeba85592ea0292b74575204839a0a51ed54d33d22ac64c30c72e"
+      },
+      {
+        "locus": "b003",
+        "allele_id": "1",
+        "reference_header": "b003|allele=1|case=reverse_strand",
+        "allele_fasta": "alleles/b003.fasta",
+        "sequence": "ATGGCTTACGGACTTAACGTCCGATTCTAA",
+        "md5": "e4df7dfad6780a709e71c1cb7a9f734e",
+        "sha256": "3de5e9db2c0fa3f9cb6f85df98ea15751ed74c73d729958fa3fa0dea789add58"
+      },
+      {
+        "locus": "b004",
+        "allele_id": "1",
+        "reference_header": "b004|allele=1|case=near_contig_edge",
+        "allele_fasta": "alleles/b004.fasta",
+        "sequence": "ATGTTACGCAAGGGTTCCAATGACCTGTAA",
+        "md5": "468ca1817c963ae0fec31469e090219d",
+        "sha256": "af915722d5965bd7efe1916eae82c4fe5098a47eaf9b94b7b15158ce9e980576"
+      },
+      {
+        "locus": "b005",
+        "allele_id": "1",
+        "reference_header": "b005|allele=1|case=cross_spacer_join",
+        "allele_fasta": "alleles/b005.fasta",
+        "sequence": "ATGCAGTTCGACGGATACAACCGTGCTTAA",
+        "md5": "05c0766eaab17dbb5ff79d5c5aa51a84",
+        "sha256": "a986ceaa2a81fe76684240ab462c3b02d3c2d39166c7d7704091647c614cf754"
+      },
+      {
+        "locus": "b006",
+        "allele_id": "1",
+        "reference_header": "b006|allele=1|case=compensated_indel",
+        "allele_fasta": "alleles/b006.fasta",
+        "sequence": "ATGGAATCCGTTAACGGCTTACGGACTTAA",
+        "md5": "790d57be704b9808fc5fa3af40476ad8",
+        "sha256": "15e12f0aeaf5d9fbe8731bf0a491c8ddb1d3d3d1dd54a10d4e5b38a405dd1a5c"
+      },
+      {
+        "locus": "b007",
+        "allele_id": "1",
+        "reference_header": "b007|allele=1|case=paralog_two_copy",
+        "allele_fasta": "alleles/b007.fasta",
+        "sequence": "ATGAACGGTCCATTCGAACGTTACGGCTAA",
+        "md5": "dfda902f09aca82a559669e19d52d43f",
+        "sha256": "70a59081685d78c75ebccf48243897f1c1da94baedf3e4c97171f07ae287d3e2"
+      },
+      {
+        "locus": "b008",
+        "allele_id": "1",
+        "reference_header": "b008|allele=1|case=missing_control",
+        "allele_fasta": "alleles/b008.fasta",
+        "sequence": "ATGTCCGGAAACCTTGACTGCAAGGTTTAA",
+        "md5": "907aa8e673669d1a7627da665bd470dd",
+        "sha256": "acc6301f0e686023d928ebae126e9c007ae745be655cefab1d2aba4acbf4124f"
+      }
+    ]
+  },
+  "expected_calls": [
+    {
+      "case": "exact known",
+      "genome": "exact_known",
+      "file": "genomes/exact_known.fasta",
+      "locus": "b001",
+      "status": "known",
+      "allele_id": "1",
+      "strand": "+",
+      "sequence": "ATGAAACCCGGGTTTAAACCCGGGTTTTAA",
+      "md5": "0c1ab009a92c5dcba07c4c68f49ec008",
+      "sha256": "8befebad88ca7b661fa878fb78e0f4d39bbb3e53b5d66ac540f05d1a54561747",
+      "placements": [
+        {"contig": "exact_contig", "start": 5, "end": 34, "strand": "+"}
+      ]
+    },
+    {
+      "case": "one-SNP novel",
+      "genome": "one_snp_novel",
+      "file": "genomes/one_snp_novel.fasta",
+      "locus": "b002",
+      "status": "novel",
+      "allele_id": "",
+      "strand": "+",
+      "sequence": "ATGCCCAAAGGGATTCCCAAAGGGTTTTAA",
+      "md5": "0759a06ab1df7f06a3f290bcca43a261",
+      "sha256": "cff84eb926adbbfe7376020baa43467c00214bedc9931391867e8bc1678a7996",
+      "placements": [
+        {"contig": "novel_contig", "start": 4, "end": 33, "strand": "+"}
+      ]
+    },
+    {
+      "case": "reverse strand",
+      "genome": "reverse_strand",
+      "file": "genomes/reverse_strand.fasta",
+      "locus": "b003",
+      "status": "known",
+      "allele_id": "1",
+      "strand": "-",
+      "sequence": "ATGGCTTACGGACTTAACGTCCGATTCTAA",
+      "genomic_sequence": "TTAGAATCGGACGTTAAGTCCGTAAGCCAT",
+      "md5": "e4df7dfad6780a709e71c1cb7a9f734e",
+      "sha256": "3de5e9db2c0fa3f9cb6f85df98ea15751ed74c73d729958fa3fa0dea789add58",
+      "placements": [
+        {"contig": "reverse_contig", "start": 5, "end": 34, "strand": "-"}
+      ]
+    },
+    {
+      "case": "target near contig edge",
+      "genome": "edge_known",
+      "file": "genomes/edge_known.fasta",
+      "locus": "b004",
+      "status": "known",
+      "allele_id": "1",
+      "strand": "+",
+      "sequence": "ATGTTACGCAAGGGTTCCAATGACCTGTAA",
+      "md5": "468ca1817c963ae0fec31469e090219d",
+      "sha256": "af915722d5965bd7efe1916eae82c4fe5098a47eaf9b94b7b15158ce9e980576",
+      "placements": [
+        {"contig": "edge_contig", "start": 1, "end": 30, "strand": "+"}
+      ]
+    },
+    {
+      "case": "artificial cross-spacer join",
+      "genome": "cross_spacer_join",
+      "file": "genomes/cross_spacer_join.fasta",
+      "locus": "b005",
+      "status": "invalid_contig_boundary",
+      "allele_id": "",
+      "strand": "+",
+      "sequence": "ATGCAGTTCGACGGATACAACCGTGCTTAA",
+      "md5": "05c0766eaab17dbb5ff79d5c5aa51a84",
+      "sha256": "a986ceaa2a81fe76684240ab462c3b02d3c2d39166c7d7704091647c614cf754",
+      "fragments": [
+        {"contig": "join_left", "start": 5, "end": 19, "sequence": "ATGCAGTTCGACGGA"},
+        {"contig": "join_right", "start": 1, "end": 15, "sequence": "TACAACCGTGCTTAA"}
+      ]
+    },
+    {
+      "case": "compensated indel invalid",
+      "genome": "compensated_indel_invalid",
+      "file": "genomes/compensated_indel_invalid.fasta",
+      "locus": "b006",
+      "status": "invalid_compensated_indel",
+      "allele_id": "",
+      "strand": "+",
+      "sequence": "ATGGAATCCTTAACGGCATTACGGACTTAA",
+      "md5": "595757d93e86bc314dd660fdba57bbf3",
+      "sha256": "e133cd7834419474c779626f81d8cd3e3ce7d94f2b298d5d166dccbb02d42a61",
+      "placements": [
+        {"contig": "indel_contig", "start": 5, "end": 34, "strand": "+"}
+      ]
+    },
+    {
+      "case": "paralog two-copy",
+      "genome": "paralog_two_copy",
+      "file": "genomes/paralog_two_copy.fasta",
+      "locus": "b007",
+      "status": "paralog",
+      "allele_id": "",
+      "strand": "+",
+      "sequence": "ATGAACGGTCCATTCGAACGTTACGGCTAA",
+      "md5": "dfda902f09aca82a559669e19d52d43f",
+      "sha256": "70a59081685d78c75ebccf48243897f1c1da94baedf3e4c97171f07ae287d3e2",
+      "placements": [
+        {"contig": "copy_a", "start": 3, "end": 32, "strand": "+"},
+        {"contig": "copy_b", "start": 3, "end": 32, "strand": "+"}
+      ]
+    },
+    {
+      "case": "missing control",
+      "genome": "missing_control",
+      "file": "genomes/missing_control.fasta",
+      "locus": "b008",
+      "status": "missing",
+      "allele_id": "",
+      "strand": "+",
+      "sequence": "ATGTCCGGAAACCTTGACTGCAAGGTTTAA",
+      "md5": "907aa8e673669d1a7627da665bd470dd",
+      "sha256": "acc6301f0e686023d928ebae126e9c007ae745be655cefab1d2aba4acbf4124f"
+    }
+  ],
+  "archive_fixture_scaffolds": {
+    "v1_inventory": "archives/v1_member_inventory.txt",
+    "v2_inventory": "archives/v2_member_inventory.txt"
+  }
+}

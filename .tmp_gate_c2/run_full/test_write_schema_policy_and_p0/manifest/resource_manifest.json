@@ -1,0 +1,13 @@
+{
+  "manifest_version": 2,
+  "resource_set": "01",
+  "created_utc": "2026-07-11T09:19:18.498433+00:00",
+  "schema_name": "Escherichia colicgMLST",
+  "schema_code": "Ecoli",
+  "locus_count": 2,
+  "allele_fasta_count": 2,
+  "ref_loci_csv": "C:\\Users\\dmist\\cgmlst_chatgpt\\.tmp_gate_c2\\run_full\\test_write_schema_policy_and_p0\\ref_loci.csv",
+  "ref_loci_csv_sha256": "bd4b3878138aad2050fa4dd5ee5cab059aeeed5aee7ee4752b80f736aefaa064",
+  "schema_policy_json": "C:\\Users\\dmist\\cgmlst_chatgpt\\.tmp_gate_c2\\run_full\\test_write_schema_policy_and_p0\\manifest\\schema_policy.json",
+  "schema_fingerprint": "491e2b3c063b96cd4769eae83635acc7894190c9336ce0657fe73a1d9b024283"
+}

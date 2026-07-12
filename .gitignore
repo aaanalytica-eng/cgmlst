@@ -1,0 +1,11 @@
+# Virtual environments
+.venv/
+.venv_wsl/
+venv/
+env/
+
+# Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
