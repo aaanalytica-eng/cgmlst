@@ -1,11 +1,31 @@
 {
   "schema_version": 2,
-  "active_work_id": "ultimate-cgmlst-reliability",
+  "active_work_id": "ultimate-cgmlst-continuation-optimized",
   "works": {
     "ultimate-cgmlst-reliability": {
       "work_id": "ultimate-cgmlst-reliability",
       "active_plan": ".omo/plans/ultimate-cgmlst-reliability.md",
       "plan_name": "ultimate-cgmlst-reliability",
+      "session_ids": [
+        "codex:desktop-local"
+      ],
+      "status": "normative-source",
+      "worktree_path": null
+    },
+    "ultimate-cgmlst-continuation-agent-spec": {
+      "work_id": "ultimate-cgmlst-continuation-agent-spec",
+      "active_plan": ".omo/plans/ultimate-cgmlst-continuation-agent-spec.md",
+      "plan_name": "ultimate-cgmlst-continuation-agent-spec",
+      "session_ids": [
+        "codex:desktop-local"
+      ],
+      "status": "normative-source",
+      "worktree_path": null
+    },
+    "ultimate-cgmlst-continuation-optimized": {
+      "work_id": "ultimate-cgmlst-continuation-optimized",
+      "active_plan": ".omo/plans/ultimate-cgmlst-continuation-optimized.md",
+      "plan_name": "ultimate-cgmlst-continuation-optimized",
       "session_ids": [
         "codex:desktop-local"
       ],

@@ -133,7 +133,9 @@ Your next move: передать этот файл агенту-исполнит
   QA scenarios: happy - overlapping pass1/multi/BLAST evidence resolves once; failure - two exact copies remain PARALOG even if one has higher score. Property test compares complete values, not counts. Evidence `.omo/evidence/task-C4-ultimate-cgmlst-continuation-agent-spec.txt`.
   Commit: N | corresponds to original Todo12.
 
-- [ ] C5. Finish original Todo 13: implement portable deterministic novel allele storage
+- [x] C5. Finish original Todo 13: implement portable deterministic novel allele storage
+  <!-- Closed (evidence-backed): ledger event `C5-closed` ("C5 fully closed with collision test. All ACs covered"); code `cgmlst/alleles.py`; tests `tests/test_novel_fasta_overlay.py`, `tests/test_merge_novel_overlays.py`, `tests/test_results_remap_conflicts.py`, `tests/test_alleles_guard_v2.py`. See `.omo/evidence/plan-optimization-state-assessment-2026-07-12.txt`. -->
+  ORIGINAL (unchecked) DEFINITION BELOW — kept for requirement traceability:
   What to do / Must NOT do: Replace `cgmlst/alleles.py` skeleton with canonical/overlay lookup and locked portable registration. Full SHA-256 is identity; MD5 remains compatibility. FASTA/registry are truth; optional one `novel_index.sqlite3`. Read legacy overlay FASTA/per-locus LMDB without writing new per-locus LMDB. Implement deterministic post-merge numbering and conflict handling. Remove/fail closed placeholder IDs before wiring.
   Parallelization: Scientific S2 | Blocked by: C4 stable API | Blocks: C6,C8-C10.
   References: original Todo13; `cgmlst/alleles.py`; novel registration section of `cgmlst_run.py`; overlay/remap/merge modules; novel/conflict tests.
