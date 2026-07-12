@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from cgmlst import alleles  # for lookup (Todo13)
-from cgmlst.models import Acceptance, CandidateCall, FinalCall, FinalStatus
+from cgmlst.models import Acceptance, CandidateCall, FailureReason, FinalCall, FinalStatus
 
 # Engine priority for ranking (higher better) per plan
 _ENGINE_PRIORITY: dict[str, int] = {
@@ -70,31 +70,28 @@ def _rank_candidates(calls: list[CandidateCall]) -> list[CandidateCall]:
 
 
 def _make_final_from_best(best: CandidateCall, *, is_paralog: bool = False) -> FinalCall:
-    """Minimal FinalCall construction (lookup stubbed until Todo13 alleles)."""
-    if is_paralog:
-        status = FinalStatus.PARALOG
-        allele = ""
-    elif best.qc.overall and best.acceptance == Acceptance.ACCEPTED:
-        status = FinalStatus.KNOWN
-        try:
-            allele = alleles.get_global_allele_id(
-                best.locus, best.sequence_sha256
-            )  # C5 real (both orients)
-        except alleles.PlaceholderAlleleIdError:
-            # Guard side-effect (documented pre-C5): produces KNOWN + allele="" (no fab ID).
-            # Full ID + non-empty for knowns requires C5 alleles store.
-            # Direct get_global still raises (fail-closed). See test for unpatched case.
-            allele = ""
-    else:
-        status = FinalStatus.INVALID if not best.qc.overall else FinalStatus.MISSING
-        allele = ""
-        # TODO(C4/Todo12): map LOW_IDENTITY/AMBIGUOUS/REGISTERED (plan);
-        # current only KNOWN/PARALOG/INVALID/MISSING exercised
+    """Construct one FinalCall without fabricating allele IDs.
 
-    # map basic fields (contig coords from alignment for now)
+    A candidate is final ``known`` only after an exact allele-store lookup returns a
+    non-empty ID. Accepted/QC-passing candidates whose sequence is not in the
+    canonical or overlay store stay explicitly untyped until novel registration is
+    wired in Todo13/C5. This keeps the resolver fail-closed instead of emitting a
+    typed row with an empty allele id.
+    """
+    allele = ""
     note = best.decision_reason or ""
     if is_paralog:
+        status = FinalStatus.PARALOG
         note = (note + ";" if note else "") + "paralog"
+    elif best.acceptance == Acceptance.ACCEPTED and best.qc.overall:
+        allele = _lookup_exact_allele_id(best)
+        if allele:
+            status = FinalStatus.KNOWN
+        else:
+            status = FinalStatus.MISSING
+            note = (note + ";" if note else "") + "allele_lookup_miss"
+    else:
+        status = _status_for_rejected_candidate(best)
 
     return FinalCall(
         genome=best.genome,
@@ -141,10 +138,16 @@ def resolve_candidates(  # noqa: C901 (complexity from explicit no-eligible + cl
     if not calls:
         return []
 
-    # Group by (genome, locus) to handle multiple loci in one call list correctly
-    groups: dict[tuple[str, str], list[CandidateCall]] = defaultdict(list)
+    # Group by the scientific identity from the plan. Include genome name as a
+    # compatibility guard for duplicate content under different input labels.
+    groups: dict[tuple[str, str, str, str], list[CandidateCall]] = defaultdict(list)
     for c in calls:
-        key = (c.genome.genome, c.locus)  # NewTypes hashable; direct per suggestion
+        key = (
+            c.schema.schema_fingerprint,
+            c.genome.input_sha256,
+            c.genome.genome,
+            c.locus,
+        )
         groups[key].append(c)
 
     finals: list[FinalCall] = []
@@ -182,7 +185,14 @@ def resolve_candidates(  # noqa: C901 (complexity from explicit no-eligible + cl
 
     # Ensure deterministic output order independent of input order (for permutation tests + plan AC)
     # Use direct NewTypes (consistent with group key) for better determinism/tiebreak.
-    finals.sort(key=lambda f: (f.locus, f.genome.genome))
+    finals.sort(
+        key=lambda f: (
+            f.schema.schema_fingerprint,
+            f.genome.input_sha256,
+            f.genome.genome,
+            f.locus,
+        )
+    )
     # AC verification (transitive same-contig clustering, cross-contig paralog) in test_resolver_v2
     return finals
 
@@ -274,20 +284,27 @@ def _cluster_candidates_by_iou(
 
 
 def _is_qc_eligible(call: CandidateCall) -> bool:
-    """Basic stub for QC eligibility per Todo12 (apply QC eligibility... once for all engines).
+    """Return whether a candidate may participate in accepted physical clusters."""
+    return call.acceptance == Acceptance.ACCEPTED and call.qc.overall
 
-    Uses qc.overall (see models QcResult, docstring in resolve_candidates).
-    Placeholder: no full strict gates (90% ident, 100% cov, +/-9 len, frame, codons per plan).
 
-    Test coverage enhanced for True/False paths, mixed cases, and apply-path filter
-    simulation (see tests/test_paralog_dedup.py QC stub section).
+def _lookup_exact_allele_id(call: CandidateCall) -> str:
+    """Resolve exact canonical/overlay allele ID or return empty on lookup miss."""
+    try:
+        return alleles.get_global_allele_id(call.locus, call.sequence_sha256)
+    except alleles.PlaceholderAlleleIdError:
+        return ""
 
-    TODO(Todo12): integrate + full impl (specific gates + FailureReason map) in resolver.
-    References: plan "QC eligibility", cgmlst/models.py (QcResult.overall + CandidateCall.qc),
-    engines use of QcResult.empty().
-    """
-    # placeholder always uses .overall (skeleton)
-    return call.qc.overall  # removed redundant bool cast (per review minor)
+
+def _status_for_rejected_candidate(call: CandidateCall) -> FinalStatus:
+    """Map rejected/failed candidate evidence to explicit final status."""
+    if call.acceptance == Acceptance.AMBIGUOUS or call.failure_reason == FailureReason.AMBIGUOUS:
+        return FinalStatus.AMBIGUOUS
+    if call.failure_reason == FailureReason.LOW_IDENTITY:
+        return FinalStatus.LOW_IDENTITY
+    if call.failure_reason == FailureReason.NO_HIT:
+        return FinalStatus.MISSING
+    return FinalStatus.INVALID
 
 
 # (old stub _rank removed; real _rank_candidates with full key is defined above)

@@ -70,11 +70,20 @@ def _candidate(
     qc: QcResult | None = None,
     engine: Engine = Engine.BLASTN,
     pident: str = "99.000",
+    acceptance: Acceptance = Acceptance.ACCEPTED,
+    failure_reason: FailureReason = FailureReason.NONE,
+    genome_name: str = "g1",
+    input_sha256: str = "input",
+    schema_fingerprint: str = "schema",
 ) -> CandidateCall:
     return CandidateCall(
         candidate_id=CandidateId(candidate_id),
-        genome=GenomeIdentity(genome=GenomeName("g1"), input_sha256=SequenceDigest("input")),
-        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("schema"), schema_code="test"),
+        genome=GenomeIdentity(
+            genome=GenomeName(genome_name), input_sha256=SequenceDigest(input_sha256)
+        ),
+        schema=SchemaIdentity(
+            schema_fingerprint=SequenceDigest(schema_fingerprint), schema_code="test"
+        ),
         locus=LocusId(locus),
         engine=engine,
         engine_round=EngineRound.BLASTN,
@@ -95,8 +104,8 @@ def _candidate(
             alignment_score=score,
         ),
         qc=qc or _passing_qc(),
-        acceptance=Acceptance.ACCEPTED,
-        failure_reason=FailureReason.NONE,
+        acceptance=acceptance,
+        failure_reason=failure_reason,
         decision_reason="exact_candidate",
         physical_cluster_id="",
         selected=False,
@@ -280,15 +289,48 @@ def test_resolver_same_contig_low_iou_yields_paralog(
     assert _iou((100, 200), (100, 200)) == 1.0
 
 
-def test_resolver_guard_side_effect_known_empty_allele_pre_c5() -> None:
-    """Document guard side-effect (pre-C5).
+def test_resolver_rejected_qc_passing_candidate_is_not_cluster_eligible() -> None:
+    """Rejected candidates with passing QC cannot receive an allele or typed status."""
+    rejected = _candidate(
+        candidate_id="r" * 64,
+        qc=_passing_qc(),
+        acceptance=Acceptance.REJECTED,
+        failure_reason=FailureReason.LOW_IDENTITY,
+    )
 
-    Unpatched qc+acc path yields status=KNOWN but allele_id='' (no
-    fabrication; ID via C5 store). Direct alleles.get still raises
-    (see test_alleles_guard_v2).
-    """
-    c = _candidate(candidate_id="k" * 64)  # defaults to passing qc + ACCEPTED
-    finals = resolve_candidates([c])  # deliberately no monkeypatch
+    finals = resolve_candidates([rejected])
+
     assert len(finals) == EXPECTED_ONE
-    assert finals[0].status == FinalStatus.KNOWN
+    assert finals[0].status == FinalStatus.LOW_IDENTITY
     assert finals[0].allele_id == ""
+
+
+def test_resolver_groups_by_schema_and_input_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same locus under different input/schema identities must produce separate calls."""
+    _allow_test_allele_ids(monkeypatch)
+    first = _candidate(candidate_id="g" * 64, input_sha256="input-a")
+    second = _candidate(
+        candidate_id="h" * 64,
+        input_sha256="input-b",
+        schema_fingerprint="schema-b",
+    )
+
+    finals = resolve_candidates([second, first])
+
+    assert len(finals) == EXPECTED_TWO
+    assert [(f.schema.schema_fingerprint, f.genome.input_sha256, f.locus) for f in finals] == [
+        ("schema", "input-a", "LOC1"),
+        ("schema-b", "input-b", "LOC1"),
+    ]
+
+
+def test_resolver_fails_closed_when_exact_allele_lookup_misses() -> None:
+    """Accepted evidence without exact lookup must not become a typed known call."""
+    c = _candidate(candidate_id="k" * 64)  # defaults to passing qc + ACCEPTED
+    finals = resolve_candidates([c])  # deliberately no monkeypatch / no loaded store
+    assert len(finals) == EXPECTED_ONE
+    assert finals[0].status == FinalStatus.MISSING
+    assert finals[0].allele_id == ""
+    assert "allele_lookup_miss" in finals[0].note

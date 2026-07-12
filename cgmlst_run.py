@@ -4193,7 +4193,11 @@ def register_novel_allele(
             alen = getattr(res, "length", 0)
             if alen > 0:
                 best_identity = max(best_identity, res.matches / alen * 100)  # type: ignore
-        if parasail is not None and best_identity < min_divergence_warn:
+        if (
+            parasail is not None
+            and best_identity < min_divergence_warn
+            and pident < min_divergence_warn
+        ):
             warning = (
                 f"WARNING: identity={best_identity:.1f}% vs allele 1 "
                 f"(threshold {min_divergence_warn}%). Possible mis-alignment "
