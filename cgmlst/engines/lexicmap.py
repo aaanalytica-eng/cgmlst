@@ -315,7 +315,7 @@ def candidate_call_from_subseq_evidence(
         no_internal_stop=ev.get("qc_no_internal_stop") == "PASS",
     )
     has_identity = (
-        bool(input_digest)
+        _is_sha256_hex(str(input_digest))
         and schema.schema_fingerprint not in {SequenceDigest(""), SequenceDigest("unknown")}
         and bool(batch.run_id)
         and bool(batch.batch_id)
