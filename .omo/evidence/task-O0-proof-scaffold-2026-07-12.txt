@@ -1,0 +1,55 @@
+Task: O0b proof-scaffold from .omo/plans/ultimate-cgmlst-continuation-optimized.md
+Date: 2026-07-12
+Branch: viktor/ce8ea349
+
+Purpose
+- Make the future C11/C12 proof gates visible immediately so e2e/benchmark/tool_required marker collection is not empty.
+- This is only a scaffold: it does not claim scientific E2E/benchmark completion and does not weaken C11/C12 acceptance criteria.
+
+Files added
+- tests/e2e/__init__.py
+- tests/e2e/test_e2e_scaffold.py
+- tests/benchmark/__init__.py
+- tests/benchmark/test_benchmark_scaffold.py
+
+Verification
+1) Dev environment sync
+   Command: unset VIRTUAL_ENV && UV_PROJECT_ENVIRONMENT=.venv_local uv sync --group dev
+   Exit code: 0
+
+2) Scaffold lint
+   Command: unset VIRTUAL_ENV && UV_PROJECT_ENVIRONMENT=.venv_local uv run ruff check cgmlst tests/e2e tests/benchmark
+   Exit code: 0
+   Output: All checks passed!
+
+3) Proof-gate collection is non-empty
+   Command: unset VIRTUAL_ENV && UV_PROJECT_ENVIRONMENT=.venv_local uv run python -m pytest --collect-only -q -m "e2e or benchmark or tool_required"
+   Exit code: 0
+   Output:
+   - tests/benchmark/test_benchmark_scaffold.py::test_c12_benchmark_gate_is_visible
+   - tests/e2e/test_e2e_scaffold.py::test_c11_real_tool_e2e_gate_is_visible
+   - 2/158 tests collected (156 deselected)
+
+4) Fast regression
+   Command: unset VIRTUAL_ENV && UV_PROJECT_ENVIRONMENT=.venv_local uv run python -m pytest -q -m "not e2e and not benchmark and not tool_required"
+   Exit code: 0
+   Output: 156 passed, 2 deselected in 1.09s
+
+5) Static type check
+   Command: unset VIRTUAL_ENV && UV_PROJECT_ENVIRONMENT=.venv_local uv run basedpyright cgmlst
+   Exit code: 0
+   Output: 0 errors, 0 warnings, 0 notes
+
+6) Legacy compile smoke
+   Command: python -m py_compile cgmlst_run.py blastn_fallback.py
+   Exit code: 0
+
+RED/GREEN note
+- This is a scaffold-only O0 change from the optimized plan, not a production scientific change; no RED production assertion is expected.
+- The previously empty proof-marker surface is now GREEN for non-empty collection, while both scaffold tests explicitly skip with reasons until C6-C11/C12 surfaces exist.
+
+Independent verdict
+- confirmed: O0b scaffold satisfies the optimized plan's visibility goal without claiming C11/C12 completion.
+
+Cleanup
+- Local `.venv_local` is development-only and must not be committed.
