@@ -8,7 +8,14 @@ from typing import TYPE_CHECKING
 import cgmlst_run as runner
 from cgmlst import alleles
 from cgmlst.contracts import CANDIDATE_LEDGER_V1_COLUMNS, parse_candidate_ledger_rows
-from cgmlst.engines.lexicmap import candidate_call_from_subseq_evidence
+from cgmlst.engines.lexicmap import (
+    LexicMapMultiSearchRequest,
+    LexicMapMultiSearchResult,
+    LexicMapMultiSearchRoundResult,
+    LexicMapMultiSearchThresholds,
+    candidate_call_from_subseq_evidence,
+    run_multi_allele_search,
+)
 from cgmlst.engines.multi_allele import (
     AlleleRecord,
     MultiAlleleCandidateLedgerTarget,
@@ -125,6 +132,84 @@ def _one_round() -> tuple[MultiAlleleReferenceRound, ...]:
             records=(AlleleRecord(locus="LOC1", allele_index=5, sequence="AAAAAAAAAAAA"),),
         ),
     )
+
+
+def _fake_search_result(
+    tmp_path: Path,
+    rounds: tuple[MultiAlleleReferenceRound, ...],
+) -> LexicMapMultiSearchResult:
+    return LexicMapMultiSearchResult(
+        rounds=tuple(
+            LexicMapMultiSearchRoundResult(
+                plan=round_plan,
+                label=round_plan.label,
+                reference_fasta=tmp_path / f"reference_{round_plan.label}.fasta",
+                search_tsv=tmp_path / f"search_{round_plan.label}.tsv",
+                subseq_fasta=tmp_path / f"subseq_{round_plan.label}.fasta",
+                pair_stats={},
+            )
+            for round_plan in rounds
+        ),
+    )
+
+
+def test_engine_runs_and_parses_all_chunks_before_caller_resolution(tmp_path: Path) -> None:
+    alleles_dir = tmp_path / "alleles"
+    alleles_dir.mkdir()
+    (alleles_dir / "LOC1.fasta").write_text(
+        ">a1\nAAAAAAAAAAAA\n>a2\nCCCCCCCCCCCC\n>a3\nGGGGGGGGGGGG\n",
+        encoding="utf-8",
+    )
+    calls: list[tuple[list[str], str]] = []
+
+    def fake_lexicmap(args: list[str], desc: str, log: bool = True) -> None:
+        del log
+        calls.append((args, desc))
+        output = Path(args[args.index("-o") + 1])
+        if args[0] == "search":
+            reference = Path(args[3])
+            query = reference.read_text(encoding="utf-8").splitlines()[0][1:]
+            allele = query.rsplit("__allele__", 1)[-1]
+            output.write_text(
+                "query\tsgenome\tsseqid\tsstart\tsend\tsstr\tpident\tqcovHSP\tbitscore\n"
+                f"{query}\tg1\tg1:{allele}-{allele}\t{allele}\t{allele}\t+\t90\t95\t42\n",
+                encoding="utf-8",
+            )
+        else:
+            output.write_text(">g1:1-12 query=LOC1__allele__1\nAAAAAAAAAAAA\n", encoding="utf-8")
+
+    result = run_multi_allele_search(
+        LexicMapMultiSearchRequest(
+            stage="pass2",
+            index_dir=tmp_path / "index",
+            alleles_dir=alleles_dir,
+            output_dir=tmp_path / "out",
+            loci=("LOC1",),
+            reference_options=MultiAlleleReferenceOptions(
+                mode="representatives-then-full",
+                reps_per_length=1,
+                exhaustive_chunk_size=1,
+            ),
+            thresholds=LexicMapMultiSearchThresholds(min_qcov=70, min_identity=70),
+            label_prefix="representatives",
+        ),
+        fake_lexicmap,
+    )
+
+    assert [round_result.label for round_result in result.rounds] == [
+        "representatives",
+        "representatives_full_001",
+        "representatives_full_002",
+    ]
+    assert len(calls) == 6
+    assert all(
+        round_result.pair_stats == {("g1", "LOC1"): (90.0, 95.0)} for round_result in result.rounds
+    )
+    assert [call[1] for call in calls[::2]] == [
+        "pass2-representatives-search",
+        "pass2-representatives_full_001-search",
+        "pass2-representatives_full_002-search",
+    ]
 
 
 def test_rare_final_exhaustive_chunk_candidate_is_preserved_in_ledger(
@@ -332,9 +417,10 @@ def test_stage_pass2_emits_ledger_without_mutating_results(
     output = tmp_path / "results.tsv"
     untyped.write_text("genome\tlocus\ng1\tLOC1\n", encoding="utf-8")
     monkeypatch.setattr(
-        runner, "_planned_multi_allele_reference_rounds", lambda *_args: _one_round()
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, _one_round()),
     )
-    monkeypatch.setattr(runner, "run_lexicmap", lambda *_args, **_kwargs: None)
 
     def fake_resolve(*_args: object, **_kwargs: object) -> SubseqResolutionResult:
         evidence = [_exact_candidate_evidence()]
@@ -381,8 +467,11 @@ def test_stage_pass2_representatives_then_full_keeps_same_pair_full_candidates(
             records=(AlleleRecord(locus="LOC1", allele_index=749, sequence="CCCCCCCCCCCC"),),
         ),
     )
-    monkeypatch.setattr(runner, "_planned_multi_allele_reference_rounds", lambda *_args: rounds)
-    monkeypatch.setattr(runner, "run_lexicmap", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, rounds),
+    )
 
     def fake_resolve(
         subseq_path: Path,
@@ -457,9 +546,10 @@ def test_stage_pass3_emits_ledger_without_rewriting_low_identity(
         writer.writeheader()
         writer.writerow(row)
     monkeypatch.setattr(
-        runner, "_planned_multi_allele_reference_rounds", lambda *_args: _one_round()
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, _one_round()),
     )
-    monkeypatch.setattr(runner, "run_lexicmap", lambda *_args, **_kwargs: None)
 
     def fake_resolve(*_args: object, **_kwargs: object) -> SubseqResolutionResult:
         evidence = [_exact_candidate_evidence()]
@@ -601,6 +691,7 @@ def test_749_via_real_plan_and_combine(tmp_path: Path) -> None:
     assert any(cc.query_allele_id == "749" for cc in combined)
     assert combined[0].acceptance is Acceptance.ACCEPTED
 
+
 def test_bridge_rejects_malformed_identity_cigar_and_contradictory_qc() -> None:
     schema = SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2")
     batch = BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1)
@@ -629,7 +720,6 @@ def test_bridge_rejects_malformed_identity_cigar_and_contradictory_qc() -> None:
     )
     assert candidate.acceptance is Acceptance.REJECTED
     assert candidate.failure_reason is FailureReason.QC_FAILED
-
 
 
 def test_stage_merge_writes_pseudogenome_to_source_contig_sidecar(tmp_path: Path) -> None:

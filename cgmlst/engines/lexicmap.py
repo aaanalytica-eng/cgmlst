@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import pathlib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from cgmlst.contigs import IntervalRejected, MappedInterval, StagedGenome, map_pseudogenome_interval
 from cgmlst.engines.lexicmap_rows import (
@@ -15,6 +15,12 @@ from cgmlst.engines.lexicmap_rows import (
     candidate_id,
     parse_lexicmap_row,
     read_lexicmap_rows,
+)
+from cgmlst.engines.multi_allele import (
+    MultiAlleleReferenceOptions,
+    MultiAlleleReferenceRound,
+    plan_multi_allele_rounds,
+    write_reference_fasta,
 )
 from cgmlst.models import (
     Acceptance,
@@ -86,6 +92,143 @@ class _CandidateBuild:
     contig_start: int
     contig_end: int
     sequence: str
+
+
+class LexicMapCommandRunner(Protocol):
+    """Execution boundary supplied by the CLI compatibility layer."""
+
+    def __call__(self, cmd_args: list[str], desc: str, log: bool = True) -> None:
+        """Execute one LexicMap command or raise an engine-facing error."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class LexicMapMultiSearchThresholds:
+    """LexicMap thresholds for one multi-allele producer stage."""
+
+    min_qcov: int
+    min_identity: int
+    max_pvalue: int = 13
+    max_pvalue_gap: int = 14
+    seed_max_gap: int = 100
+    seed_max_dist: int = 2000
+
+
+@dataclass(frozen=True, slots=True)
+class LexicMapMultiSearchRequest:
+    """Typed, immutable request for all representative/exhaustive search rounds."""
+
+    stage: str
+    index_dir: Path
+    alleles_dir: Path
+    output_dir: Path
+    loci: tuple[str, ...]
+    reference_options: MultiAlleleReferenceOptions
+    thresholds: LexicMapMultiSearchThresholds
+    label_prefix: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class LexicMapMultiSearchRoundResult:
+    """Artifacts and parsed evidence produced by one LexicMap round."""
+
+    plan: MultiAlleleReferenceRound
+    label: str
+    reference_fasta: Path
+    search_tsv: Path
+    subseq_fasta: Path
+    pair_stats: Mapping[tuple[str, str], tuple[float, float]]
+
+
+@dataclass(frozen=True, slots=True)
+class LexicMapMultiSearchResult:
+    """Ordered round outputs; callers must resolve only after collecting all rounds."""
+
+    rounds: tuple[LexicMapMultiSearchRoundResult, ...]
+
+
+def run_multi_allele_search(
+    request: LexicMapMultiSearchRequest,
+    command_runner: LexicMapCommandRunner,
+) -> LexicMapMultiSearchResult:
+    """Plan, execute, and parse every multi-allele round behind the engine API."""
+    planned = plan_multi_allele_rounds(
+        request.alleles_dir,
+        request.loci,
+        request.reference_options,
+    )
+    completed: list[LexicMapMultiSearchRoundResult] = []
+    for round_plan in planned:
+        label = _multi_round_label(request.label_prefix, round_plan)
+        reference_fasta = request.output_dir / f"{request.stage}_reference_{label}.fasta"
+        search_tsv = request.output_dir / f"res_{request.stage}_{label}.tsv"
+        subseq_fasta = request.output_dir / f"extracted_{request.stage}_{label}.fasta"
+        request.output_dir.mkdir(parents=True, exist_ok=True)
+        with reference_fasta.open("w", encoding="utf-8") as handle:
+            _ = write_reference_fasta(handle, round_plan.records)
+        command_runner(
+            _multi_search_args(request, reference_fasta, search_tsv),
+            f"{request.stage}-{label}-search",
+        )
+        command_runner(
+            [
+                "utils",
+                "subseq",
+                "-d",
+                str(request.index_dir),
+                "-f",
+                str(search_tsv),
+                "-o",
+                str(subseq_fasta),
+            ],
+            f"{request.stage}-{label}-subseq",
+        )
+        completed.append(
+            LexicMapMultiSearchRoundResult(
+                plan=round_plan,
+                label=label,
+                reference_fasta=reference_fasta,
+                search_tsv=search_tsv,
+                subseq_fasta=subseq_fasta,
+                pair_stats=load_subseq_pair_stats(search_tsv),
+            ),
+        )
+    return LexicMapMultiSearchResult(rounds=tuple(completed))
+
+
+def _multi_round_label(prefix: str, plan: MultiAlleleReferenceRound) -> str:
+    if plan.mode == "all" and prefix:
+        return f"{prefix}_{plan.label}"
+    return prefix or plan.label
+
+
+def _multi_search_args(
+    request: LexicMapMultiSearchRequest,
+    reference_fasta: Path,
+    search_tsv: Path,
+) -> list[str]:
+    thresholds = request.thresholds
+    return [
+        "search",
+        "-d",
+        str(request.index_dir),
+        str(reference_fasta),
+        "-o",
+        str(search_tsv),
+        "-q",
+        str(thresholds.min_qcov),
+        "-i",
+        str(thresholds.min_identity),
+        "-p",
+        str(thresholds.max_pvalue),
+        "-P",
+        str(thresholds.max_pvalue_gap),
+        "--seed-max-gap",
+        str(thresholds.seed_max_gap),
+        "--seed-max-dist",
+        str(thresholds.seed_max_dist),
+        "-a",
+    ]
 
 
 def produce_pass1_candidates(
@@ -453,4 +596,3 @@ def load_subseq_pair_stats(search_tsv: object) -> dict[tuple[str, str], tuple[fl
         except (ValueError, TypeError):
             pass
     return pair_stats
-

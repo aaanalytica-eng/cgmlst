@@ -1,0 +1,29 @@
+C2 continuation evidence: LexicMap multi-allele engine orchestration
+Date: 2026-07-12
+Branch: viktor/ce8ea349
+
+Scope
+- Continued C2/Todo10 without changing plan checkboxes.
+- Moved the next coherent pass2/pass3 runtime slice (planning, reference materialization, LexicMap search/subseq execution, and search TSV stats parsing) behind a typed LexicMap engine API.
+
+Changes
+1. Added immutable LexicMapMultiSearchRequest/Result/RoundResult and threshold models in cgmlst/engines/lexicmap.py.
+2. Added run_multi_allele_search(), which plans every representative/exhaustive round, writes each reference FASTA, executes the LexicMap search and subseq CLI surfaces, parses per-round evidence, and returns all ordered round artifacts together.
+3. Rewired production pass2 and pass3 full paths to use the engine API. The runner now supplies only the compatibility command executor and resolves subseq output after the engine has returned the complete ordered round collection.
+4. Kept _planned_multi_allele_reference_rounds as an explicit compatibility adapter for existing external/tests; production orchestration no longer calls it.
+5. Added an adversarial fake-LexicMap test proving representative plus every exhaustive chunk is executed and parsed before the caller can perform downstream resolution. Existing stage test still proves same-pair final-chunk candidates survive into the immutable ledger.
+
+Verification
+- Focused C2: 16 passed.
+- Adjacent LexicMap regressions: 7 passed.
+- Full suite: 152 passed.
+- Ruff check: passed.
+- Ruff format check (after formatting): clean.
+- Basedpyright cgmlst: 0 errors, 0 warnings, 0 notes.
+- py_compile: passed.
+
+Residual C2 work
+- Candidate reconstruction/QC from subseq FASTA still lives in the runner compatibility layer (_resolve_subseq_hits); it should move behind the LexicMap engine boundary next.
+- Pass3 fast-path hit collection/reconstruction remains runner-owned.
+- Legacy pair dictionaries (found/novel/pair_md5) remain in compatibility return shapes even though production producer mode does not assign alleles.
+- Centralized downstream resolution/state commit and final fake-LexicMap acceptance review remain outstanding; C2 checkbox stays open.

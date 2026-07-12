@@ -76,23 +76,21 @@ from candidate_sequences import write_result_rows_candidate_fasta
 from cgmlst.alleles import get_global_allele_id, load_overlay_fasta
 from cgmlst.alleles import register_novel_allele as portable_register_novel_allele
 from cgmlst.engines.lexicmap import (
+    LexicMapMultiSearchRequest,
+    LexicMapMultiSearchThresholds,
     candidate_call_from_subseq_evidence as _candidate_call_from_subseq_evidence,
-)
-from cgmlst.engines.lexicmap import (
     load_subseq_pair_stats as _load_subseq_pair_stats_engine,
+    run_multi_allele_search,
 )
 from cgmlst.engines.multi_allele import (
     MultiAlleleCandidateLedgerTarget,
+    MultiAlleleReferenceRound as EngineMultiAlleleReferenceRound,
     combine_multi_allele_candidate_rounds,
     plan_multi_allele_rounds,
     write_multi_allele_candidate_ledger,
-    write_reference_fasta,
 )
 from cgmlst.engines.multi_allele import (
     MultiAlleleReferenceOptions as EngineMultiAlleleReferenceOptions,
-)
-from cgmlst.engines.multi_allele import (
-    MultiAlleleReferenceRound as EngineMultiAlleleReferenceRound,
 )
 from cgmlst.models import (
     Acceptance,
@@ -1270,11 +1268,7 @@ def _planned_multi_allele_reference_rounds(
     ref_mode: MultiAlleleReferenceMode,
     options: MultiAlleleReferenceOptions,
 ) -> tuple[EngineMultiAlleleReferenceRound, ...]:
-    # C2 candidate ledgers must see every planned multi-allele search round.
-    # Preserve the engine planner's representatives-then-full mode instead of
-    # collapsing it to representatives plus a later pair-pruned all-alleles
-    # fallback; pair pruning drops additional candidates for pairs that already
-    # had a representative hit.
+    """Compatibility adapter for callers that inspect engine search planning."""
     return plan_multi_allele_rounds(
         alleles_dir,
         tuple(loci),
@@ -1415,79 +1409,32 @@ def stage_pass2(
         novel_all: list[dict] = []
         pair_md5_all: dict[tuple[str, str], str] = {}
         candidate_rounds: list[tuple[CandidateCall, ...]] = []
-        reference_rounds = _planned_multi_allele_reference_rounds(
-            alleles_dir,
-            round_loci,
-            ref_mode,
-            ref_options,
+        search_result = run_multi_allele_search(
+            LexicMapMultiSearchRequest(
+                stage="pass2",
+                index_dir=index_dir,
+                alleles_dir=alleles_dir,
+                output_dir=output.parent,
+                loci=tuple(round_loci),
+                reference_options=EngineMultiAlleleReferenceOptions(
+                    mode=ref_mode,
+                    reps_per_length=ref_options.reps_per_length,
+                    exhaustive_chunk_size=max(1, ref_options.max_alleles_per_locus),
+                ),
+                thresholds=LexicMapMultiSearchThresholds(min_qcov=70, min_identity=70),
+                label_prefix=label,
+            ),
+            run_lexicmap,
         )
-        for round_plan in reference_rounds:
-            active_pairs = pairs
-            active_loci = {locus for _, locus in active_pairs}
-            records = tuple(record for record in round_plan.records if record.locus in active_loci)
-            if not records:
-                continue
-            round_label = label or round_plan.label
-            if round_plan.mode == "all":
-                round_label = f"{label}_{round_plan.label}" if label else round_plan.label
-            suffix = f"_{round_label}" if round_label else ""
-            pass2_ref = output.parent / f"pass2_reference{suffix}.fasta"
-            pass2_search = output.parent / f"res_pass2{suffix}.tsv"
-            pass2_subseq = output.parent / f"extracted_pass2{suffix}.fasta"
-            with open(pass2_ref, "w", encoding="utf-8") as out_fa:
-                seq_count = write_reference_fasta(out_fa, records)
-            logger.info("  Pass2 %s reference: %d sequences", round_label, seq_count)
-
-            logger.info("  Running lexicmap pass2 %s search...", round_label)
-            run_lexicmap(
-                [
-                    "search",
-                    "-d",
-                    str(index_dir),
-                    str(pass2_ref),
-                    "-o",
-                    str(pass2_search),
-                    "-q",
-                    "70",
-                    "-i",
-                    "70",
-                    "-p",
-                    "13",
-                    "-P",
-                    "14",
-                    "--seed-max-gap",
-                    "100",
-                    "--seed-max-dist",
-                    "2000",
-                    "-a",
-                ],
-                f"pass2-{round_label}-search",
-            )
-
-            logger.info("  Running pass2 %s subseq...", round_label)
-            run_lexicmap(
-                [
-                    "utils",
-                    "subseq",
-                    "-d",
-                    str(index_dir),
-                    "-f",
-                    str(pass2_search),
-                    "-o",
-                    str(pass2_subseq),
-                ],
-                f"pass2-{round_label}-subseq",
-            )
-
-            pair_stats = _load_subseq_pair_stats(pass2_search)
+        for round_result in search_result.rounds:
             resolution = _resolve_subseq_hits(
-                pass2_subseq,
-                active_pairs,
+                round_result.subseq_fasta,
+                pairs,
                 locus_md5s,
                 overlay_dir,
                 register_novel,
                 locus_infos,
-                pair_stats,
+                round_result.pair_stats,
                 schema=schema,
                 batch=batch,
                 input_sha256_by_genome=input_sha256_by_genome or {},
@@ -1817,79 +1764,35 @@ def stage_pass3(
             novel_all: list[dict] = []
             pair_md5_all: dict[tuple[str, str], str] = {}
             candidate_rounds: list[tuple[CandidateCall, ...]] = []
-            reference_rounds = _planned_multi_allele_reference_rounds(
-                alleles_dir,
-                round_loci,
-                ref_mode,
-                ref_options,
+            search_result = run_multi_allele_search(
+                LexicMapMultiSearchRequest(
+                    stage="pass3",
+                    index_dir=index_dir,
+                    alleles_dir=alleles_dir,
+                    output_dir=output.parent,
+                    loci=tuple(round_loci),
+                    reference_options=EngineMultiAlleleReferenceOptions(
+                        mode=ref_mode,
+                        reps_per_length=ref_options.reps_per_length,
+                        exhaustive_chunk_size=max(1, ref_options.max_alleles_per_locus),
+                    ),
+                    thresholds=LexicMapMultiSearchThresholds(
+                        min_qcov=60,
+                        min_identity=80,
+                    ),
+                    label_prefix=label,
+                ),
+                run_lexicmap,
             )
-            for round_plan in reference_rounds:
-                active_pairs = pairs
-                active_loci = {locus for _, locus in active_pairs}
-                records = tuple(
-                    record for record in round_plan.records if record.locus in active_loci
-                )
-                if not records:
-                    continue
-                round_label = label or round_plan.label
-                if round_plan.mode == "all":
-                    round_label = f"{label}_{round_plan.label}" if label else round_plan.label
-                suffix = f"_{round_label}" if round_label else ""
-                pass3_ref = output.parent / f"pass3_reference{suffix}.fasta"
-                pass3_search = output.parent / f"res_pass3{suffix}.tsv"
-                pass3_subseq = output.parent / f"extracted_pass3{suffix}.fasta"
-                with open(pass3_ref, "w", encoding="utf-8") as out:
-                    seq_count = write_reference_fasta(out, records)
-                logger.info("  Pass3 %s reference: %d sequences", round_label, seq_count)
-
-                run_lexicmap(
-                    [
-                        "search",
-                        "-d",
-                        str(index_dir),
-                        str(pass3_ref),
-                        "-o",
-                        str(pass3_search),
-                        "-q",
-                        "60",
-                        "-i",
-                        "80",
-                        "-p",
-                        "13",
-                        "-P",
-                        "14",
-                        "--seed-max-gap",
-                        "100",
-                        "--seed-max-dist",
-                        "2000",
-                        "-a",
-                    ],
-                    f"pass3-{round_label}-search",
-                )
-
-                run_lexicmap(
-                    [
-                        "utils",
-                        "subseq",
-                        "-d",
-                        str(index_dir),
-                        "-f",
-                        str(pass3_search),
-                        "-o",
-                        str(pass3_subseq),
-                    ],
-                    f"pass3-{round_label}-subseq",
-                )
-
-                pair_stats = _load_subseq_pair_stats(pass3_search)
+            for round_result in search_result.rounds:
                 resolution = _resolve_subseq_hits(
-                    pass3_subseq,
-                    active_pairs,
+                    round_result.subseq_fasta,
+                    pairs,
                     locus_md5s,
                     overlay_dir,
                     register_novel,
                     locus_infos,
-                    pair_stats,
+                    round_result.pair_stats,
                     schema=schema,
                     batch=batch,
                     input_sha256_by_genome=input_sha256_by_genome or {},
