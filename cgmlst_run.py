@@ -45,7 +45,6 @@ class CgmlstError(Exception):
     """Pipeline error indicating a validation or execution failure."""
 
 
-
 import argparse
 import csv
 import hashlib
@@ -823,7 +822,8 @@ def run_lexicmap(cmd_args: list[str], desc: str, log: bool = True) -> None:
     try:
         proc = subprocess.run(
             full_cmd,
-            check=False, capture_output=True,
+            check=False,
+            capture_output=True,
             text=True,
             timeout=LEXICMAP_TIMEOUT_SECONDS,
         )
@@ -1032,12 +1032,16 @@ def _planned_multi_allele_reference_rounds(
     ref_mode: MultiAlleleReferenceMode,
     options: MultiAlleleReferenceOptions,
 ) -> tuple[EngineMultiAlleleReferenceRound, ...]:
-    engine_mode: MultiAlleleReferenceMode = "all" if ref_mode == "all" else "representatives"
+    # C2 candidate ledgers must see every planned multi-allele search round.
+    # Preserve the engine planner's representatives-then-full mode instead of
+    # collapsing it to representatives plus a later pair-pruned all-alleles
+    # fallback; pair pruning drops additional candidates for pairs that already
+    # had a representative hit.
     return plan_multi_allele_rounds(
         alleles_dir,
         tuple(loci),
         EngineMultiAlleleReferenceOptions(
-            mode=engine_mode,
+            mode=ref_mode,
             reps_per_length=options.reps_per_length,
             exhaustive_chunk_size=max(1, options.max_alleles_per_locus),
         ),
@@ -1264,28 +1268,11 @@ def stage_pass2(
     # in resolve/register/write still frees the open canonical LMDB mmap handles
     # (review #1, mirrors stage_pass3 line ~1066).
     try:
-        first_mode: MultiAlleleReferenceMode = (
-            "all" if ref_options.mode == "all" else "representatives"
-        )
+        first_mode: MultiAlleleReferenceMode = ref_options.mode
         first_label = "" if first_mode == "all" else "representatives"
         newly_typed, novel_candidates, pair_md5, pass2_evs = _run_pass2_reference(
             no_hsp_pairs, first_label, first_mode, schema=schema, batch=batch
         )
-        if ref_options.mode == "representatives-then-full":
-            seen = {(e["genome"], e["locus"]) for e in pass2_evs}
-            remaining_pairs = no_hsp_pairs - set(newly_typed) - set(pair_md5) - seen
-            if remaining_pairs:
-                logger.info(
-                    "  Pass2 representative unresolved pairs: %d; running full fallback",
-                    len(remaining_pairs),
-                )
-                full_typed, full_novel, full_pair_md5, full_evs = _run_pass2_reference(
-                    remaining_pairs, "full", "all", schema=schema, batch=batch
-                )
-                newly_typed.update(full_typed)
-                novel_candidates.extend(full_novel)
-                pair_md5.update(full_pair_md5)
-                pass2_evs.extend(full_evs)
 
         logger.info("  Newly typed by pass2: %d pairs", len(newly_typed))
 
@@ -1742,28 +1729,11 @@ def stage_pass3(
             return typed_all, novel_all, pair_md5_all, ev_all
 
         try:
-            first_mode: MultiAlleleReferenceMode = (
-                "all" if ref_options.mode == "all" else "representatives"
-            )
+            first_mode: MultiAlleleReferenceMode = ref_options.mode
             first_label = "" if first_mode == "all" else "representatives"
             found_full, novel_candidates_full, pair_md5_full, pass3_full_evs = _run_pass3_reference(
                 unrescued_pairs, first_label, first_mode, schema=schema, batch=batch
             )
-            if ref_options.mode == "representatives-then-full":
-                seen = {(e["genome"], e["locus"]) for e in pass3_full_evs}
-                remaining_pairs = unrescued_pairs - set(found_full) - set(pair_md5_full) - seen
-                if remaining_pairs:
-                    logger.info(
-                        "  Pass3 representative unresolved pairs: %d; running full fallback",
-                        len(remaining_pairs),
-                    )
-                    extra_found, extra_novel, extra_pair_md5, extra_evs = _run_pass3_reference(
-                        remaining_pairs, "full", "all", schema=schema, batch=batch
-                    )
-                    found_full.update(extra_found)
-                    novel_candidates_full.extend(extra_novel)
-                    pair_md5_full.update(extra_pair_md5)
-                    pass3_full_evs.extend(extra_evs)
         except CgmlstError as e:
             logger.warning("  pass3 full-path lexicmap failed, skipping: %s", e)
         finally:
@@ -4256,7 +4226,9 @@ def register_novel_allele(
             new_id = int(p_id) if str(p_id).isdigit() else p_id
             if p_warn:
                 warning = (warning + " " + p_warn).strip() if warning else p_warn
-            offset = int(meta.get("next_overlay_offset", 1))  # for subsequent meta bump (narrow compat)
+            offset = int(
+                meta.get("next_overlay_offset", 1)
+            )  # for subsequent meta bump (narrow compat)
             used_portable_id = True
         else:
             # fallback
@@ -6646,6 +6618,3 @@ if __name__ == "__main__":
     except CgmlstError as e:
         logger.error(str(e))
         sys.exit(1)
-
-
-

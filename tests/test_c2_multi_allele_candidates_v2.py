@@ -329,6 +329,80 @@ def test_stage_pass2_emits_ledger_without_mutating_results(
     assert len(tuple(tmp_path.glob("pass2_candidates.*.tsv.gz"))) == 1
 
 
+def test_stage_pass2_representatives_then_full_keeps_same_pair_full_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Given: representatives and exhaustive chunks both produce candidates for
+    # the same pair. C2 candidate-ledger emission must not pair-prune the full
+    # chunk just because the representative round already had a hit.
+    untyped = tmp_path / "untyped.tsv"
+    output = tmp_path / "results.tsv"
+    untyped.write_text("genome\tlocus\ng1\tLOC1\n", encoding="utf-8")
+    rounds = (
+        MultiAlleleReferenceRound(
+            label="representatives",
+            mode="representatives",
+            records=(AlleleRecord(locus="LOC1", allele_index=1, sequence="AAAAAAAAAAAA"),),
+        ),
+        MultiAlleleReferenceRound(
+            label="full_001",
+            mode="all",
+            records=(AlleleRecord(locus="LOC1", allele_index=749, sequence="CCCCCCCCCCCC"),),
+        ),
+    )
+    monkeypatch.setattr(runner, "_planned_multi_allele_reference_rounds", lambda *_args: rounds)
+    monkeypatch.setattr(runner, "run_lexicmap", lambda *_args, **_kwargs: None)
+
+    def fake_resolve(
+        subseq_path: Path,
+        *_args: object,
+        **_kwargs: object,
+    ) -> SubseqResolutionResult:
+        ev = _exact_candidate_evidence()
+        if "full_001" in subseq_path.name:
+            ev = dict(ev)
+            ev.update(
+                {
+                    "allele_id": "749",
+                    "query_id": "LOC1__allele__749",
+                    "raw_subject": "g1:50-61",
+                    "pseudogenome_start": "50",
+                    "pseudogenome_end": "61",
+                    "contig_start": "50",
+                    "contig_end": "61",
+                    "sequence_md5": hashlib.md5(b"CCCCCCCCCCCC").hexdigest(),
+                    "sequence_sha256": hashlib.sha256(b"CCCCCCCCCCCC").hexdigest(),
+                },
+            )
+        result = SubseqResolutionResult({("g1", "LOC1"): ev["allele_id"]}, [], {}, [ev])
+        result.typed_candidates = (candidate_call_from_subseq_evidence(ev),)
+        return result
+
+    monkeypatch.setattr(runner, "_resolve_subseq_hits", fake_resolve)
+
+    # When: production pass2 runs in representatives-then-full mode.
+    typed_count = runner.stage_pass2(
+        untyped,
+        tmp_path / "index",
+        tmp_path / "alleles",
+        output,
+        reference_options=runner.MultiAlleleReferenceOptions(
+            mode="representatives-then-full",
+            max_alleles_per_locus=200,
+        ),
+    )
+
+    # Then: both same-pair candidates are present in the immutable ledger.
+    assert typed_count == 0
+    ledgers = tuple(tmp_path.glob("pass2_candidates.*.tsv.gz"))
+    assert len(ledgers) == 1
+    with gzip.open(ledgers[0], "rt", encoding="utf-8") as handle:
+        rows = tuple(tuple(line.split("	")) for line in handle.read().splitlines()[1:])
+    parsed = parse_candidate_ledger_rows(CANDIDATE_LEDGER_V1_COLUMNS, rows)
+    assert [candidate.query_allele_id for candidate in parsed] == ["5", "749"]
+
+
 def test_stage_pass3_emits_ledger_without_rewriting_low_identity(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -496,5 +570,3 @@ def test_749_via_real_plan_and_combine(tmp_path: Path) -> None:
     combined = combine_multi_allele_candidate_rounds(((c749,),))
     assert any(cc.query_allele_id == "749" for cc in combined)
     assert combined[0].acceptance is Acceptance.ACCEPTED
-
-
