@@ -1,0 +1,54 @@
+# State assessment evidence — plan optimization (branch viktor/ce8ea349)
+Generated: 2026-07-12T20:36:09Z
+HEAD: 1e38430e981f958b54b6ab339a2d3d657277be16
+
+## Fast suite (not e2e/benchmark/tool_required)
+........................................................................ [ 94%]
+........                                                                 [100%]
+152 passed in 1.06s
+
+## Marker-gated collection counts
+e2e: 152 deselected
+benchmark: no tests collected
+tool_required: no tests collected
+
+## Ruff (cgmlst)
+All checks passed!
+
+## Module inventory (cgmlst/)
+     3 cgmlst/__init__.py
+     4 cgmlst/engines/__init__.py
+    45 cgmlst/contracts.py
+    61 cgmlst/engines/lexicmap_ledger.py
+    76 cgmlst/state_schema.py
+    92 cgmlst/pipeline.py
+   100 cgmlst/_contract_schema.py
+   111 cgmlst/engines/lexicmap_rows.py
+   121 cgmlst/qc.py
+   132 cgmlst/_candidate_contracts.py
+   151 cgmlst/alignment.py
+   185 cgmlst/contigs.py
+   209 cgmlst/models.py
+   266 cgmlst/_result_contracts.py
+   282 cgmlst/alleles.py
+   282 cgmlst/schema.py
+   284 cgmlst/engines/multi_allele.py
+   293 cgmlst/state.py
+   310 cgmlst/resolver.py
+   541 cgmlst/engines/blastn.py
+   598 cgmlst/engines/lexicmap.py
+  4146 total
+
+## Missing production modules (per plan C7/C8)
+MISSING cgmlst/export.py
+MISSING cgmlst/validation.py
+
+## Resolver wiring TODO markers
+12:Exact lookup currently placeholder (C5/Todo13 alleles store).
+132:    Exact lookup is placeholder (sequence match + overlay will come with Todo 13).
+200:# TODO: when wiring in cgmlst_run / pipeline, import here and call after all
+
+## Ledger closure signals
+      1 "event": "C5-closed"
+      1 C5 fully closed
+      1 slice-complete-not-C2-complete
