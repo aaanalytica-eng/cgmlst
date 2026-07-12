@@ -592,3 +592,89 @@ def test_bridge_rejects_malformed_identity_cigar_and_contradictory_qc() -> None:
     assert candidate.acceptance is Acceptance.REJECTED
     assert candidate.failure_reason is FailureReason.QC_FAILED
 
+
+
+def test_stage_merge_writes_pseudogenome_to_source_contig_sidecar(tmp_path: Path) -> None:
+    genome = tmp_path / "g1.fna"
+    genome.write_text(">contig_a\nAAAAAAAAAAAA\n>contig_b\nCCCCCCCCCCCC\n", encoding="ascii")
+    merged_dir = tmp_path / "merged"
+
+    runner.stage_merge([genome], merged_dir, min_contig=1, spacer="N" * 10)
+
+    sidecar = merged_dir / "contig_intervals.tsv"
+    assert sidecar.read_text(encoding="ascii").splitlines() == [
+        "genome\tcontig\tpseudo_start\tpseudo_end\tcontig_start\tcontig_end",
+        "g1\tcontig_a\t1\t12\t1\t12",
+        "g1\tcontig_b\t23\t34\t1\t12",
+    ]
+
+
+def test_subseq_candidate_maps_pseudogenome_coordinates_to_original_contig(
+    tmp_path: Path,
+) -> None:
+    sequence = "CCCCCCCCCCCC"
+    md5_value = hashlib.md5(sequence.encode()).hexdigest()
+    subseq = tmp_path / "subseq.fasta"
+    subseq.write_text(">g1:23-34 query=LOC1__allele__7\nCCCCCCCCCCCC\n", encoding="ascii")
+    interval_map = {
+        "g1": (
+            runner.PseudogenomeInterval("g1", "contig_a", 1, 12, 1, 12),
+            runner.PseudogenomeInterval("g1", "contig_b", 23, 34, 1, 12),
+        )
+    }
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _FakeLookup(md5_value, "7")},
+        None,
+        False,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        interval_map=interval_map,
+    )
+
+    candidate = resolved.typed_candidates[0]
+    assert candidate.acceptance is Acceptance.ACCEPTED
+    assert candidate.pseudogenome_start == 23
+    assert candidate.pseudogenome_end == 34
+    assert candidate.alignment.contig == "contig_b"
+    assert candidate.alignment.contig_start == 1
+    assert candidate.alignment.contig_end == 12
+
+
+def test_subseq_candidate_crossing_spacer_fails_closed_with_interval_map(tmp_path: Path) -> None:
+    sequence = "AAAAAAAAAAAA"
+    md5_value = hashlib.md5(sequence.encode()).hexdigest()
+    subseq = tmp_path / "subseq.fasta"
+    subseq.write_text(">g1:10-21 query=LOC1__allele__1\nAAAAAAAAAAAA\n", encoding="ascii")
+    interval_map = {
+        "g1": (
+            runner.PseudogenomeInterval("g1", "contig_a", 1, 12, 1, 12),
+            runner.PseudogenomeInterval("g1", "contig_b", 23, 34, 1, 12),
+        )
+    }
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _FakeLookup(md5_value, "1")},
+        None,
+        False,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        interval_map=interval_map,
+    )
+
+    candidate = resolved.typed_candidates[0]
+    assert resolved.found == {}
+    assert candidate.acceptance is Acceptance.REJECTED
+    assert candidate.selected is False
+    assert candidate.alignment.contig == ""
+    assert candidate.failure_reason is FailureReason.INVALID_COORDINATES

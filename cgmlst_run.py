@@ -178,6 +178,121 @@ class SubseqCandidateEvidence(TypedDict):
     decision_reason: str
 
 
+
+
+@dataclass(frozen=True)
+class PseudogenomeInterval:
+    """Closed 1-based mapping from a merged pseudogenome back to a source contig."""
+
+    genome: str
+    contig: str
+    pseudo_start: int
+    pseudo_end: int
+    contig_start: int
+    contig_end: int
+
+
+def _contig_interval_map_path(merged_dir: Path) -> Path:
+    return merged_dir / "contig_intervals.tsv"
+
+
+def _write_contig_interval_map(merged_dir: Path, intervals: list[PseudogenomeInterval]) -> None:
+    """Persist deterministic pseudogenome->source-contig intervals for later candidate evidence."""
+    map_path = _contig_interval_map_path(merged_dir)
+    with map_path.open("w", encoding="ascii", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(
+            (
+                "genome",
+                "contig",
+                "pseudo_start",
+                "pseudo_end",
+                "contig_start",
+                "contig_end",
+            )
+        )
+        for interval in sorted(intervals, key=lambda iv: (iv.genome, iv.pseudo_start, iv.contig)):
+            writer.writerow(
+                (
+                    interval.genome,
+                    interval.contig,
+                    interval.pseudo_start,
+                    interval.pseudo_end,
+                    interval.contig_start,
+                    interval.contig_end,
+                )
+            )
+
+
+def _load_contig_interval_map(merged_dir: Path | None) -> dict[str, tuple[PseudogenomeInterval, ...]]:
+    """Load a merge-stage interval sidecar, returning an empty map when unavailable."""
+    if merged_dir is None:
+        return {}
+    map_path = _contig_interval_map_path(merged_dir)
+    if not map_path.is_file():
+        return {}
+    by_genome: dict[str, list[PseudogenomeInterval]] = {}
+    with map_path.open(encoding="ascii", newline="") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            try:
+                interval = PseudogenomeInterval(
+                    genome=row["genome"],
+                    contig=row["contig"],
+                    pseudo_start=int(row["pseudo_start"]),
+                    pseudo_end=int(row["pseudo_end"]),
+                    contig_start=int(row["contig_start"]),
+                    contig_end=int(row["contig_end"]),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            by_genome.setdefault(interval.genome, []).append(interval)
+    return {
+        genome: tuple(sorted(intervals, key=lambda iv: (iv.pseudo_start, iv.pseudo_end, iv.contig)))
+        for genome, intervals in by_genome.items()
+    }
+
+
+def _map_pseudogenome_to_contig(
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]],
+    genome: str,
+    pseudo_start: int,
+    pseudo_end: int,
+) -> tuple[str, int, int] | None:
+    """Map a pseudogenome interval to exactly one original contig, or reject it."""
+    if pseudo_start <= 0 or pseudo_end <= 0 or pseudo_start > pseudo_end:
+        return None
+    matches = tuple(
+        iv
+        for iv in interval_map.get(genome, ())
+        if pseudo_start >= iv.pseudo_start and pseudo_end <= iv.pseudo_end
+    )
+    if len(matches) != 1:
+        return None
+    interval = matches[0]
+    offset_start = pseudo_start - interval.pseudo_start
+    offset_end = pseudo_end - interval.pseudo_start
+    return (
+        interval.contig,
+        interval.contig_start + offset_start,
+        interval.contig_start + offset_end,
+    )
+
+
+def _contig_fields_for_pseudogenome_hit(
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]],
+    genome: str,
+    pseudo_start: int,
+    pseudo_end: int,
+) -> tuple[str, int, int]:
+    """Return source-contig fields; fail closed when an available map rejects the hit."""
+    if not interval_map:
+        return genome, pseudo_start, pseudo_end
+    mapped = _map_pseudogenome_to_contig(interval_map, genome, pseudo_start, pseudo_end)
+    if mapped is None:
+        return "", 0, 0
+    return mapped
+
+
 class SubseqResolutionResult:
     def __init__(
         self,
@@ -461,6 +576,7 @@ def _resolve_subseq_hits(
     schema: SchemaIdentity | None = None,
     batch: BatchIdentity | None = None,
     input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]] | None = None,
 ) -> SubseqResolutionResult:
     """Parse an extracted_*.fasta and resolve each record to an allele id.
 
@@ -521,6 +637,7 @@ def _resolve_subseq_hits(
                         pair_md5,
                         candidate_evidence,
                         input_sha256_by_genome or {},
+                        interval_map or {},
                     )
                 header = line[1:]
                 seq_lines = []
@@ -547,6 +664,7 @@ def _resolve_subseq_hits(
                 pair_md5,
                 candidate_evidence,
                 input_sha256_by_genome or {},
+                interval_map or {},
             )
 
     schema = schema or SchemaIdentity(
@@ -577,6 +695,7 @@ def _resolve_one_subseq_record(
     pair_md5: dict[tuple[str, str], str],
     candidate_evidence: list[SubseqCandidateEvidence],
     input_sha256_by_genome: dict[str, SequenceDigest],
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]],
 ) -> None:
     """Resolve one subseq FASTA record, mutating the caller's accumulators.
 
@@ -606,6 +725,12 @@ def _resolve_one_subseq_record(
     strand = "+" if subject_start <= subject_end else "-"
     interval_start = min(subject_start, subject_end)
     interval_end = max(subject_start, subject_end)
+    contig_name, contig_start, contig_end = _contig_fields_for_pseudogenome_hit(
+        interval_map,
+        genome,
+        interval_start,
+        interval_end,
+    )
     query_id = ""
     for p in hparts[1:]:
         if p.startswith("query="):
@@ -634,6 +759,28 @@ def _resolve_one_subseq_record(
         return
     md5_val = hashlib.md5(seq.encode()).hexdigest()
     md5_rc = hashlib.md5(rc(seq).encode()).hexdigest()
+    if interval_map and not contig_name:
+        candidate_evidence.append(
+            _subseq_candidate_evidence(
+                genome=genome,
+                locus=locus,
+                allele_id="",
+                query_id=query_id,
+                raw_subject=raw_subject,
+                interval_start=interval_start,
+                interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
+                strand=strand,
+                seq=seq,
+                md5_val=md5_val,
+                qc=qc,
+                decision_reason="rejected_contig_boundary",
+                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
+            )
+        )
+        return
     lmdb_lookup = locus_md5s.get(locus)
     aid = ""
     if lmdb_lookup is not None:
@@ -662,6 +809,9 @@ def _resolve_one_subseq_record(
                 raw_subject=raw_subject,
                 interval_start=interval_start,
                 interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
                 strand=strand,
                 seq=seq,
                 md5_val=md5_val,
@@ -687,6 +837,9 @@ def _resolve_one_subseq_record(
                 raw_subject=raw_subject,
                 interval_start=interval_start,
                 interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
                 strand=strand,
                 seq=seq,
                 md5_val=md5_val,
@@ -724,6 +877,9 @@ def _resolve_one_subseq_record(
             raw_subject=raw_subject,
             interval_start=interval_start,
             interval_end=interval_end,
+            contig=contig_name,
+            contig_start=contig_start,
+            contig_end=contig_end,
             strand=strand,
             seq=seq,
             md5_val=md5_val,
@@ -749,6 +905,9 @@ def _subseq_candidate_evidence(
     raw_subject: str,
     interval_start: int,
     interval_end: int,
+    contig: str,
+    contig_start: int,
+    contig_end: int,
     strand: str,
     seq: str,
     md5_val: str,
@@ -764,9 +923,9 @@ def _subseq_candidate_evidence(
         "raw_subject": raw_subject,
         "pseudogenome_start": str(interval_start),
         "pseudogenome_end": str(interval_end),
-        "contig": genome,
-        "contig_start": str(interval_start),
-        "contig_end": str(interval_end),
+        "contig": contig,
+        "contig_start": str(contig_start),
+        "contig_end": str(contig_end),
         "strand": strand,
         "alignment_cigar": f"{len(seq)}M",
         "alignment_score": str(len(seq)),
@@ -902,6 +1061,7 @@ def stage_merge(
     logger.info("Found %d genomes", len(files))
 
     ok = 0
+    interval_rows: list[PseudogenomeInterval] = []
     for fpath in files:
         with open_maybe_gzip(fpath) as _fh:
             records = list(SeqIO.parse(_fh, "fasta"))
@@ -914,14 +1074,32 @@ def stage_merge(
             logger.warning("All contigs < %dbp: %s", min_contig, fpath.name)
             continue
 
-        merged_names = [kept[0].id]
-        seq_parts = [str(kept[0].seq)]
-        for r in kept[1:]:
-            seq_parts.append(spacer)
-            seq_parts.append(str(r.seq))
-            merged_names.append(r.id)
-
+        merged_names: list[str] = []
+        seq_parts: list[str] = []
         genome_name = genome_stem(fpath)
+        pseudo_pos = 1
+        file_intervals: list[PseudogenomeInterval] = []
+        for index, r in enumerate(kept):
+            if index > 0:
+                seq_parts.append(spacer)
+                pseudo_pos += len(spacer)
+            seq = str(r.seq)
+            seq_parts.append(seq)
+            merged_names.append(r.id)
+            pseudo_start = pseudo_pos
+            pseudo_end = pseudo_start + len(seq) - 1
+            file_intervals.append(
+                PseudogenomeInterval(
+                    genome=genome_name,
+                    contig=str(r.id),
+                    pseudo_start=pseudo_start,
+                    pseudo_end=pseudo_end,
+                    contig_start=1,
+                    contig_end=len(seq),
+                )
+            )
+            pseudo_pos = pseudo_end + 1
+
         desc = f"[merged: {'+'.join(merged_names)}]"
         filtered = len(records) - len(kept)
         if filtered:
@@ -931,6 +1109,7 @@ def stage_merge(
         if out_path.exists() and not force:
             logger.warning("Exists (use --force): %s", out_path)
             continue
+        interval_rows.extend(file_intervals)
         # Stream the merged sequence to disk in O(n): join once (vs O(nÂ²)
         # Seq += realloc per contig) and write 80-col lines directly instead
         # of building a list of ~len/80 strings in RAM.
@@ -951,6 +1130,8 @@ def stage_merge(
             f", filtered={filtered}" if filtered else "",
         )
         ok += 1
+    if interval_rows:
+        _write_contig_interval_map(merged_dir, interval_rows)
     logger.info("  Merged: %d/%d", ok, len(files))
 
 
@@ -1091,6 +1272,7 @@ def stage_pass2(
     novel_trust_catalog_qc: bool = True,
     novel_warn_identity: float = 70.0,
     reference_options: MultiAlleleReferenceOptions | None = None,
+    merged_dir: Path | None = None,
     schema: SchemaIdentity | None = None,
     batch: BatchIdentity | None = None,
     input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
@@ -1283,6 +1465,7 @@ def stage_pass2(
                 schema=schema,
                 batch=batch,
                 input_sha256_by_genome=input_sha256_by_genome or {},
+                interval_map=_load_contig_interval_map(merged_dir),
             )
             # C2: candidate emission is source; found used only as fallback for v1 compat count.
             # All hits (rep+chunks) become CandidateCall regardless; ledger receives full before any row.
@@ -1420,6 +1603,7 @@ def stage_pass3(
         pass3_mode == "auto" and len(low_id_pairs) >= pass3_fast_threshold
     )
 
+    pass3_interval_map = _load_contig_interval_map(merged_dir)
     found_fast: dict[tuple[str, str], str] = {}
     pair_md5_fast: dict[tuple[str, str], str] = {}
     novel_candidates_fast: list[dict] = []
@@ -1524,6 +1708,9 @@ def stage_pass3(
                             # synthesize SubseqCandidateEvidence-like for fast-path bridge (smallest to apply evidence-driven to fast accepted)
                             fstart = min(sstart, send)
                             fend = max(sstart, send)
+                            fcontig, fcstart, fcend = _contig_fields_for_pseudogenome_hit(
+                                pass3_interval_map, gid, fstart, fend
+                            )
                             fstrand = sstr or ("+" if sstart <= send else "-")
                             fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
                             fev: SubseqCandidateEvidence = {
@@ -1534,9 +1721,9 @@ def stage_pass3(
                                 "raw_subject": f"{gid}:{fstart}-{fend}",
                                 "pseudogenome_start": str(fstart),
                                 "pseudogenome_end": str(fend),
-                                "contig": gid,
-                                "contig_start": str(fstart),
-                                "contig_end": str(fend),
+                                "contig": fcontig,
+                                "contig_start": str(fcstart),
+                                "contig_end": str(fcend),
                                 "strand": fstrand,
                                 "alignment_cigar": f"{len(rebuilt)}M",
                                 "alignment_score": str(len(rebuilt)),
@@ -1571,6 +1758,9 @@ def stage_pass3(
                             # synth ev for fast novel/registered too
                             fstart = min(sstart, send)
                             fend = max(sstart, send)
+                            fcontig, fcstart, fcend = _contig_fields_for_pseudogenome_hit(
+                                pass3_interval_map, gid, fstart, fend
+                            )
                             fstrand = sstr or ("+" if sstart <= send else "-")
                             fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
                             fev: SubseqCandidateEvidence = {
@@ -1581,9 +1771,9 @@ def stage_pass3(
                                 "raw_subject": f"{gid}:{fstart}-{fend}",
                                 "pseudogenome_start": str(fstart),
                                 "pseudogenome_end": str(fend),
-                                "contig": gid,
-                                "contig_start": str(fstart),
-                                "contig_end": str(fend),
+                                "contig": fcontig,
+                                "contig_start": str(fcstart),
+                                "contig_end": str(fcend),
                                 "strand": fstrand,
                                 "alignment_cigar": f"{len(rebuilt)}M",
                                 "alignment_score": str(len(rebuilt)),
@@ -1730,6 +1920,7 @@ def stage_pass3(
                     schema=schema,
                     batch=batch,
                     input_sha256_by_genome=input_sha256_by_genome or {},
+                    interval_map=_load_contig_interval_map(merged_dir),
                 )
                 # C2: candidates sole source; legacy found only fallback
                 typed = resolution.found
@@ -5654,6 +5845,7 @@ def run_batch_pipeline(
                 max_alleles_per_locus=200,
                 reps_per_length=args.multi_allele_reps_per_length,
             ),
+            merged_dir=batch_merged_dir,
             schema=schema,
             batch=batch,
             input_sha256_by_genome=input_sha256_by_genome,
