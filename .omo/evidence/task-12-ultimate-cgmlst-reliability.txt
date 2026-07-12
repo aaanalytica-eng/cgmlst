@@ -2073,3 +2073,41 @@ Date: 2026-07-11
 
 Next: next narrow C5 (basic register + fixture FASTA load + collision test) or re-review if needed.
 
+
+=== Substep 12.5: tighten resolver fail-closed exact lookup and grouping ===
+Session: Viktor 2026-07-12
+
+Plan scope followed:
+- Continued Todo 12 / C4 only; did not flip plan checkboxes and did not claim full closure.
+- Kept public CLI compatibility path unchanged except one warning-gate stabilization in novel registration.
+
+What changed:
+- cgmlst/resolver.py
+  - A candidate now becomes final KNOWN only when exact allele lookup returns a non-empty ID.
+  - Accepted + QC-passing candidates whose sequence is not found in canonical/overlay stores now emit explicit MISSING with `allele_lookup_miss`, not KNOWN with an empty allele ID.
+  - Rejected/ambiguous/low-identity/no-hit candidates are mapped to explicit final statuses and never participate in accepted physical clustering.
+  - Resolver grouping now uses `(schema_fingerprint, input_sha256, genome, locus)` instead of only `(genome,locus)`, aligning with the continuation plan's scientific identity grouping while keeping genome name as a compatibility guard.
+- tests/test_resolver_v2.py
+  - Added coverage for rejected QC-passing candidates not receiving typed calls.
+  - Added coverage that same locus under different schema/input identities yields separate FinalCalls.
+  - Replaced the prior documented unsafe side-effect test with a fail-closed allele lookup miss assertion.
+- cgmlst_run.py
+  - Stabilized existing novel overlay tests when parasail is present: divergence warning is emitted only when both allele-1 global identity and caller-provided pident are below the warning threshold. This preserves high-confidence novel registration paths while retaining the contamination warning for low-identity hits.
+
+What not done / still open:
+- Resolver is still not fully wired as sole decision owner in the public CLI/pipeline.
+- Exact registered vs known distinction, both-orientation lookup through full stores, and complete alternatives audit remain for C5/C6 follow-up.
+- No plan checkbox flipped; Todo 12/C4 remains open.
+
+Verification:
+- `PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_resolver_v2.py --tb=short` -> 13 passed in 0.10s
+- `PYTHONPATH=. .venv/bin/python -m pytest -q --tb=short` -> 146 passed in 1.17s
+- `.venv/bin/ruff check cgmlst tests` -> All checks passed!
+- `.venv/bin/basedpyright cgmlst` -> 0 errors, 0 warnings, 0 notes
+- `PYTHONPATH=. .venv/bin/python -m py_compile cgmlst_run.py blastn_fallback.py` -> exit 0
+
+Changed files:
+- cgmlst/resolver.py
+- tests/test_resolver_v2.py
+- cgmlst_run.py
+
