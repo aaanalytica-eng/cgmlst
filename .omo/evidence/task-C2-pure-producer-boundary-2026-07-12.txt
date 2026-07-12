@@ -1,0 +1,26 @@
+C2 continuation evidence: pure pass2/pass3 producer boundary
+Date: 2026-07-12
+Branch: viktor/ce8ea349
+
+Scope
+- Continued the active C2/Todo10 work without changing plan checkboxes.
+- Removed independent allele lookup/assignment/novel classification from the production pass2/pass3 producer path.
+
+Changes
+1. `_resolve_subseq_hits` now has an explicit compatibility boundary. Production pass2/pass3 invoke it with `compatibility_resolve=False`, emitting reconstructed CandidateCall evidence with an empty allele ID and neutral `candidate_reconstructed` reason before any canonical/overlay/global lookup.
+2. Pass3 fast rescue no longer performs LMDB/overlay allele assignment or novel registration. Every passing rebuilt region is preserved as candidate evidence; full search remains eligible because the finder does not mark pairs resolved.
+3. Candidate bridge accepts neutral reconstructed evidence while preserving compatibility adapter reasons for legacy tests/callers.
+4. Added an adversarial test whose allele lookup raises if called, proving producer-only mode emits an accepted allele-free candidate without lookup or registration.
+
+Verification
+- Focused: `python -m pytest -q tests/test_c2_multi_allele_candidates_v2.py tests/test_subseq_rescue_ambiguity.py --tb=short` -> 17 passed.
+- Full: `python -m pytest -q -p no:cacheprovider --tb=short` -> 151 passed.
+- Ruff: `ruff check cgmlst tests/test_c2_multi_allele_candidates_v2.py tests/test_subseq_rescue_ambiguity.py` -> All checks passed.
+- Basedpyright: `basedpyright cgmlst` -> 0 errors, 0 warnings, 0 notes.
+- Compile: `python -m py_compile cgmlst_run.py cgmlst/engines/lexicmap.py` -> passed.
+- Diff check: passed.
+
+Residual C2 work
+- Runtime planning/subprocess orchestration still resides partly in `cgmlst_run.py`; moving this into the LexicMap engine layer remains a later C2 increment.
+- Compatibility callers of `_resolve_subseq_hits` retain legacy lookup behavior behind the explicit default boundary; production pass2/pass3 do not use it.
+- Plan checkbox remains open pending the remaining C2 acceptance work and independent review.

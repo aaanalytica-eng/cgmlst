@@ -55,3 +55,32 @@ Next open C2 blockers (for the next turn / reviewer availability):
 2. Thread real input_sha256 + SchemaIdentity into the production subseq path.
 3. Map pseudogenome intervals to original contig coords (consume cgmlst/contigs.py) instead of contig=genome.
 4. Replace remaining overfit stage tests with real fake-LexicMap stage coverage.
+
+## 2026-07-12 continuation slice: stricter C2 bridge validation
+
+Scope: address one additional C2 gate-review blocker without claiming C2 completion.
+
+Changes:
+- `cgmlst/engines/lexicmap.py`: accepted multi-allele CandidateCall evidence now requires a real schema fingerprint (not blank/unknown/c2-compat), valid input SHA-256, valid sequence SHA-256, a concrete simple match CIGAR matching reconstructed interval length, positive score, valid strand/coordinates, and internally consistent QC fields. Contradictory `qc_overall=PASS` with failed component QC now fails closed as `qc_failed`.
+- `tests/test_c2_multi_allele_candidates_v2.py`: added adversarial coverage for unknown schema identity, malformed CIGAR, and contradictory QC; kept valid non-hex schema fingerprint accepted because current prepared schema fingerprints are aggregate IDs, not guaranteed hex.
+
+Verification:
+- `.venv/bin/python -m pytest -q tests/test_c2_multi_allele_candidates_v2.py --tb=short` -> `11 passed in 0.66s`
+- `.venv/bin/python -m pytest -q -m 'not e2e and not benchmark' --tb=short` -> `147 passed in 1.49s`
+- `.venv/bin/ruff check cgmlst tests` -> `All checks passed!`
+- `.venv/bin/basedpyright cgmlst` -> `0 errors, 0 warnings, 0 notes`
+- `.venv/bin/python -m py_compile cgmlst_run.py blastn_fallback.py cgmlst/engines/lexicmap.py` -> OK
+- Surface probe output:
+  - `valid accepted none True`
+  - `bad_input rejected invalid_coordinates False`
+  - `unknown_schema rejected invalid_coordinates False`
+  - `bad_cigar rejected invalid_coordinates False`
+  - `bad_sha rejected invalid_coordinates False`
+  - `contradictory_qc rejected qc_failed False`
+
+Residual C2 blockers still open per gate review:
+- pass2/pass3 still contain legacy lookup/novel-registration compatibility logic before the future unified resolver path;
+- original-contig mapping for pass2/pass3 evidence remains incomplete;
+- real stage-level allele-749 and duplicate-hit tests are still partly simulated/monkeypatched.
+
+Verdict for this slice: improved/fail-closed bridge validation, not complete C2.

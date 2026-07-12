@@ -9,3 +9,23 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Test, coverage, and linter artifacts
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tmp_*/
+
+# Generated reports and local review scratch
+output.txt
+tmp_*_review_*.txt
+
+# Notebook, build, and OS artifacts
+.ipynb_checkpoints/
+build/
+dist/
+*.egg-info/
+.DS_Store
+Thumbs.db
+

@@ -1,2 +1,0 @@
-genome	locus	allele_id	status	length	pident	qcov	extended	strand	genome_start	genome_end	md5	qc_overall	qc_query_covered	qc_len_ok	qc_no_ambig	qc_in_frame	qc_start_codon	qc_stop_codon	qc_no_internal_stop	note
-g1	LOC1	resolver_only_99	known	41	100.000	100.000		+	100	140										blastn_fallback_resolved

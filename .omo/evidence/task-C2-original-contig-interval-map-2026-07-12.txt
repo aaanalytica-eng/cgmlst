@@ -1,0 +1,43 @@
+C2 next safe increment evidence: original-contig interval mapping
+Date: 2026-07-12
+Branch: viktor/ce8ea349
+
+Scope:
+- Continued C2/Todo10 without flipping plan checkboxes.
+- Addressed one residual blocker from the prior evidence: multi-allele subseq evidence used pseudogenome coordinates as source-contig coordinates.
+
+Changes:
+1. Stage merge now writes a deterministic `contig_intervals.tsv` sidecar in each merged batch directory:
+   - columns: genome, contig, pseudo_start, pseudo_end, contig_start, contig_end
+   - rows map closed 1-based pseudogenome intervals back to original contig IDs.
+2. Pass2/pass3 LexicMap subseq candidate production can consume that sidecar:
+   - `_resolve_subseq_hits(..., interval_map=...)` maps pseudogenome hit coordinates to original contig coordinates.
+   - `run_batch_pipeline` passes the batch merged directory into pass2.
+   - pass3 full path and fast-path evidence both use the merged-dir sidecar when available.
+3. Fail-closed behavior for unsafe intervals:
+   - If an interval sidecar is present and a subseq hit does not map wholly to exactly one source contig, the candidate is emitted as rejected with empty contig fields.
+   - Such hits no longer populate the legacy `found` map.
+
+Tests added:
+- `test_stage_merge_writes_pseudogenome_to_source_contig_sidecar`
+- `test_subseq_candidate_maps_pseudogenome_coordinates_to_original_contig`
+- `test_subseq_candidate_crossing_spacer_fails_closed_with_interval_map`
+
+Verification:
+- `.venv/bin/python -m pytest -q tests/test_c2_multi_allele_candidates_v2.py --tb=short`
+  Result: 14 passed in 0.82s
+- `.venv/bin/python -m pytest -q -p no:cacheprovider --tb=short`
+  Result: 150 passed in 1.60s
+- `.venv/bin/ruff check cgmlst tests`
+  Result: All checks passed!
+- `.venv/bin/basedpyright cgmlst`
+  Result: 0 errors, 0 warnings, 0 notes
+- `.venv/bin/python -m py_compile cgmlst_run.py cgmlst/engines/lexicmap.py`
+  Result: passed
+- `git diff --check`
+  Result: passed
+
+Residual C2 risks / next step:
+- Pass2/pass3 still perform canonical/overlay/global lookup/classification internally to populate legacy-shaped `SubseqResolutionResult` fields; the next C2 increment should continue reducing `_resolve_subseq_hits` toward a pure lossless producer with downstream resolver-only decisions.
+- Existing merged directories created before this change will not have the sidecar unless merge is rerun; the producer falls back to legacy pseudogenome-as-contig fields when no sidecar is available.
+- Plan checkboxes intentionally remain unchanged.

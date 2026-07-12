@@ -76,23 +76,21 @@ from candidate_sequences import write_result_rows_candidate_fasta
 from cgmlst.alleles import get_global_allele_id, load_overlay_fasta
 from cgmlst.alleles import register_novel_allele as portable_register_novel_allele
 from cgmlst.engines.lexicmap import (
+    LexicMapMultiSearchRequest,
+    LexicMapMultiSearchThresholds,
     candidate_call_from_subseq_evidence as _candidate_call_from_subseq_evidence,
-)
-from cgmlst.engines.lexicmap import (
     load_subseq_pair_stats as _load_subseq_pair_stats_engine,
+    run_multi_allele_search,
 )
 from cgmlst.engines.multi_allele import (
     MultiAlleleCandidateLedgerTarget,
+    MultiAlleleReferenceRound as EngineMultiAlleleReferenceRound,
     combine_multi_allele_candidate_rounds,
     plan_multi_allele_rounds,
     write_multi_allele_candidate_ledger,
-    write_reference_fasta,
 )
 from cgmlst.engines.multi_allele import (
     MultiAlleleReferenceOptions as EngineMultiAlleleReferenceOptions,
-)
-from cgmlst.engines.multi_allele import (
-    MultiAlleleReferenceRound as EngineMultiAlleleReferenceRound,
 )
 from cgmlst.models import (
     Acceptance,
@@ -176,6 +174,121 @@ class SubseqCandidateEvidence(TypedDict):
     qc_stop_codon: str
     qc_no_internal_stop: str
     decision_reason: str
+
+
+
+
+@dataclass(frozen=True)
+class PseudogenomeInterval:
+    """Closed 1-based mapping from a merged pseudogenome back to a source contig."""
+
+    genome: str
+    contig: str
+    pseudo_start: int
+    pseudo_end: int
+    contig_start: int
+    contig_end: int
+
+
+def _contig_interval_map_path(merged_dir: Path) -> Path:
+    return merged_dir / "contig_intervals.tsv"
+
+
+def _write_contig_interval_map(merged_dir: Path, intervals: list[PseudogenomeInterval]) -> None:
+    """Persist deterministic pseudogenome->source-contig intervals for later candidate evidence."""
+    map_path = _contig_interval_map_path(merged_dir)
+    with map_path.open("w", encoding="ascii", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(
+            (
+                "genome",
+                "contig",
+                "pseudo_start",
+                "pseudo_end",
+                "contig_start",
+                "contig_end",
+            )
+        )
+        for interval in sorted(intervals, key=lambda iv: (iv.genome, iv.pseudo_start, iv.contig)):
+            writer.writerow(
+                (
+                    interval.genome,
+                    interval.contig,
+                    interval.pseudo_start,
+                    interval.pseudo_end,
+                    interval.contig_start,
+                    interval.contig_end,
+                )
+            )
+
+
+def _load_contig_interval_map(merged_dir: Path | None) -> dict[str, tuple[PseudogenomeInterval, ...]]:
+    """Load a merge-stage interval sidecar, returning an empty map when unavailable."""
+    if merged_dir is None:
+        return {}
+    map_path = _contig_interval_map_path(merged_dir)
+    if not map_path.is_file():
+        return {}
+    by_genome: dict[str, list[PseudogenomeInterval]] = {}
+    with map_path.open(encoding="ascii", newline="") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            try:
+                interval = PseudogenomeInterval(
+                    genome=row["genome"],
+                    contig=row["contig"],
+                    pseudo_start=int(row["pseudo_start"]),
+                    pseudo_end=int(row["pseudo_end"]),
+                    contig_start=int(row["contig_start"]),
+                    contig_end=int(row["contig_end"]),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            by_genome.setdefault(interval.genome, []).append(interval)
+    return {
+        genome: tuple(sorted(intervals, key=lambda iv: (iv.pseudo_start, iv.pseudo_end, iv.contig)))
+        for genome, intervals in by_genome.items()
+    }
+
+
+def _map_pseudogenome_to_contig(
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]],
+    genome: str,
+    pseudo_start: int,
+    pseudo_end: int,
+) -> tuple[str, int, int] | None:
+    """Map a pseudogenome interval to exactly one original contig, or reject it."""
+    if pseudo_start <= 0 or pseudo_end <= 0 or pseudo_start > pseudo_end:
+        return None
+    matches = tuple(
+        iv
+        for iv in interval_map.get(genome, ())
+        if pseudo_start >= iv.pseudo_start and pseudo_end <= iv.pseudo_end
+    )
+    if len(matches) != 1:
+        return None
+    interval = matches[0]
+    offset_start = pseudo_start - interval.pseudo_start
+    offset_end = pseudo_end - interval.pseudo_start
+    return (
+        interval.contig,
+        interval.contig_start + offset_start,
+        interval.contig_start + offset_end,
+    )
+
+
+def _contig_fields_for_pseudogenome_hit(
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]],
+    genome: str,
+    pseudo_start: int,
+    pseudo_end: int,
+) -> tuple[str, int, int]:
+    """Return source-contig fields; fail closed when an available map rejects the hit."""
+    if not interval_map:
+        return genome, pseudo_start, pseudo_end
+    mapped = _map_pseudogenome_to_contig(interval_map, genome, pseudo_start, pseudo_end)
+    if mapped is None:
+        return "", 0, 0
+    return mapped
 
 
 class SubseqResolutionResult:
@@ -461,6 +574,8 @@ def _resolve_subseq_hits(
     schema: SchemaIdentity | None = None,
     batch: BatchIdentity | None = None,
     input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]] | None = None,
+    compatibility_resolve: bool = True,
 ) -> SubseqResolutionResult:
     """Parse an extracted_*.fasta and resolve each record to an allele id.
 
@@ -521,6 +636,8 @@ def _resolve_subseq_hits(
                         pair_md5,
                         candidate_evidence,
                         input_sha256_by_genome or {},
+                        interval_map or {},
+                        compatibility_resolve,
                     )
                 header = line[1:]
                 seq_lines = []
@@ -547,6 +664,8 @@ def _resolve_subseq_hits(
                 pair_md5,
                 candidate_evidence,
                 input_sha256_by_genome or {},
+                interval_map or {},
+                compatibility_resolve,
             )
 
     schema = schema or SchemaIdentity(
@@ -577,6 +696,8 @@ def _resolve_one_subseq_record(
     pair_md5: dict[tuple[str, str], str],
     candidate_evidence: list[SubseqCandidateEvidence],
     input_sha256_by_genome: dict[str, SequenceDigest],
+    interval_map: dict[str, tuple[PseudogenomeInterval, ...]],
+    compatibility_resolve: bool,
 ) -> None:
     """Resolve one subseq FASTA record, mutating the caller's accumulators.
 
@@ -606,6 +727,12 @@ def _resolve_one_subseq_record(
     strand = "+" if subject_start <= subject_end else "-"
     interval_start = min(subject_start, subject_end)
     interval_end = max(subject_start, subject_end)
+    contig_name, contig_start, contig_end = _contig_fields_for_pseudogenome_hit(
+        interval_map,
+        genome,
+        interval_start,
+        interval_end,
+    )
     query_id = ""
     for p in hparts[1:]:
         if p.startswith("query="):
@@ -634,6 +761,50 @@ def _resolve_one_subseq_record(
         return
     md5_val = hashlib.md5(seq.encode()).hexdigest()
     md5_rc = hashlib.md5(rc(seq).encode()).hexdigest()
+    if interval_map and not contig_name:
+        candidate_evidence.append(
+            _subseq_candidate_evidence(
+                genome=genome,
+                locus=locus,
+                allele_id="",
+                query_id=query_id,
+                raw_subject=raw_subject,
+                interval_start=interval_start,
+                interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
+                strand=strand,
+                seq=seq,
+                md5_val=md5_val,
+                qc=qc,
+                decision_reason="rejected_contig_boundary",
+                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
+            )
+        )
+        return
+    if not compatibility_resolve:
+        candidate_evidence.append(
+            _subseq_candidate_evidence(
+                genome=genome,
+                locus=locus,
+                allele_id="",
+                query_id=query_id,
+                raw_subject=raw_subject,
+                interval_start=interval_start,
+                interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
+                strand=strand,
+                seq=seq,
+                md5_val=md5_val,
+                qc=qc,
+                decision_reason="candidate_reconstructed",
+                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
+            )
+        )
+        return
     lmdb_lookup = locus_md5s.get(locus)
     aid = ""
     if lmdb_lookup is not None:
@@ -662,6 +833,9 @@ def _resolve_one_subseq_record(
                 raw_subject=raw_subject,
                 interval_start=interval_start,
                 interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
                 strand=strand,
                 seq=seq,
                 md5_val=md5_val,
@@ -687,6 +861,9 @@ def _resolve_one_subseq_record(
                 raw_subject=raw_subject,
                 interval_start=interval_start,
                 interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
                 strand=strand,
                 seq=seq,
                 md5_val=md5_val,
@@ -724,6 +901,9 @@ def _resolve_one_subseq_record(
             raw_subject=raw_subject,
             interval_start=interval_start,
             interval_end=interval_end,
+            contig=contig_name,
+            contig_start=contig_start,
+            contig_end=contig_end,
             strand=strand,
             seq=seq,
             md5_val=md5_val,
@@ -749,6 +929,9 @@ def _subseq_candidate_evidence(
     raw_subject: str,
     interval_start: int,
     interval_end: int,
+    contig: str,
+    contig_start: int,
+    contig_end: int,
     strand: str,
     seq: str,
     md5_val: str,
@@ -764,9 +947,9 @@ def _subseq_candidate_evidence(
         "raw_subject": raw_subject,
         "pseudogenome_start": str(interval_start),
         "pseudogenome_end": str(interval_end),
-        "contig": genome,
-        "contig_start": str(interval_start),
-        "contig_end": str(interval_end),
+        "contig": contig,
+        "contig_start": str(contig_start),
+        "contig_end": str(contig_end),
         "strand": strand,
         "alignment_cigar": f"{len(seq)}M",
         "alignment_score": str(len(seq)),
@@ -902,6 +1085,7 @@ def stage_merge(
     logger.info("Found %d genomes", len(files))
 
     ok = 0
+    interval_rows: list[PseudogenomeInterval] = []
     for fpath in files:
         with open_maybe_gzip(fpath) as _fh:
             records = list(SeqIO.parse(_fh, "fasta"))
@@ -914,14 +1098,32 @@ def stage_merge(
             logger.warning("All contigs < %dbp: %s", min_contig, fpath.name)
             continue
 
-        merged_names = [kept[0].id]
-        seq_parts = [str(kept[0].seq)]
-        for r in kept[1:]:
-            seq_parts.append(spacer)
-            seq_parts.append(str(r.seq))
-            merged_names.append(r.id)
-
+        merged_names: list[str] = []
+        seq_parts: list[str] = []
         genome_name = genome_stem(fpath)
+        pseudo_pos = 1
+        file_intervals: list[PseudogenomeInterval] = []
+        for index, r in enumerate(kept):
+            if index > 0:
+                seq_parts.append(spacer)
+                pseudo_pos += len(spacer)
+            seq = str(r.seq)
+            seq_parts.append(seq)
+            merged_names.append(r.id)
+            pseudo_start = pseudo_pos
+            pseudo_end = pseudo_start + len(seq) - 1
+            file_intervals.append(
+                PseudogenomeInterval(
+                    genome=genome_name,
+                    contig=str(r.id),
+                    pseudo_start=pseudo_start,
+                    pseudo_end=pseudo_end,
+                    contig_start=1,
+                    contig_end=len(seq),
+                )
+            )
+            pseudo_pos = pseudo_end + 1
+
         desc = f"[merged: {'+'.join(merged_names)}]"
         filtered = len(records) - len(kept)
         if filtered:
@@ -931,6 +1133,7 @@ def stage_merge(
         if out_path.exists() and not force:
             logger.warning("Exists (use --force): %s", out_path)
             continue
+        interval_rows.extend(file_intervals)
         # Stream the merged sequence to disk in O(n): join once (vs O(nÂ²)
         # Seq += realloc per contig) and write 80-col lines directly instead
         # of building a list of ~len/80 strings in RAM.
@@ -951,6 +1154,8 @@ def stage_merge(
             f", filtered={filtered}" if filtered else "",
         )
         ok += 1
+    if interval_rows:
+        _write_contig_interval_map(merged_dir, interval_rows)
     logger.info("  Merged: %d/%d", ok, len(files))
 
 
@@ -1063,11 +1268,7 @@ def _planned_multi_allele_reference_rounds(
     ref_mode: MultiAlleleReferenceMode,
     options: MultiAlleleReferenceOptions,
 ) -> tuple[EngineMultiAlleleReferenceRound, ...]:
-    # C2 candidate ledgers must see every planned multi-allele search round.
-    # Preserve the engine planner's representatives-then-full mode instead of
-    # collapsing it to representatives plus a later pair-pruned all-alleles
-    # fallback; pair pruning drops additional candidates for pairs that already
-    # had a representative hit.
+    """Compatibility adapter for callers that inspect engine search planning."""
     return plan_multi_allele_rounds(
         alleles_dir,
         tuple(loci),
@@ -1091,6 +1292,7 @@ def stage_pass2(
     novel_trust_catalog_qc: bool = True,
     novel_warn_identity: float = 70.0,
     reference_options: MultiAlleleReferenceOptions | None = None,
+    merged_dir: Path | None = None,
     schema: SchemaIdentity | None = None,
     batch: BatchIdentity | None = None,
     input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
@@ -1207,82 +1409,37 @@ def stage_pass2(
         novel_all: list[dict] = []
         pair_md5_all: dict[tuple[str, str], str] = {}
         candidate_rounds: list[tuple[CandidateCall, ...]] = []
-        reference_rounds = _planned_multi_allele_reference_rounds(
-            alleles_dir,
-            round_loci,
-            ref_mode,
-            ref_options,
+        search_result = run_multi_allele_search(
+            LexicMapMultiSearchRequest(
+                stage="pass2",
+                index_dir=index_dir,
+                alleles_dir=alleles_dir,
+                output_dir=output.parent,
+                loci=tuple(round_loci),
+                reference_options=EngineMultiAlleleReferenceOptions(
+                    mode=ref_mode,
+                    reps_per_length=ref_options.reps_per_length,
+                    exhaustive_chunk_size=max(1, ref_options.max_alleles_per_locus),
+                ),
+                thresholds=LexicMapMultiSearchThresholds(min_qcov=70, min_identity=70),
+                label_prefix=label,
+            ),
+            run_lexicmap,
         )
-        for round_plan in reference_rounds:
-            active_pairs = pairs
-            active_loci = {locus for _, locus in active_pairs}
-            records = tuple(record for record in round_plan.records if record.locus in active_loci)
-            if not records:
-                continue
-            round_label = label or round_plan.label
-            if round_plan.mode == "all":
-                round_label = f"{label}_{round_plan.label}" if label else round_plan.label
-            suffix = f"_{round_label}" if round_label else ""
-            pass2_ref = output.parent / f"pass2_reference{suffix}.fasta"
-            pass2_search = output.parent / f"res_pass2{suffix}.tsv"
-            pass2_subseq = output.parent / f"extracted_pass2{suffix}.fasta"
-            with open(pass2_ref, "w", encoding="utf-8") as out_fa:
-                seq_count = write_reference_fasta(out_fa, records)
-            logger.info("  Pass2 %s reference: %d sequences", round_label, seq_count)
-
-            logger.info("  Running lexicmap pass2 %s search...", round_label)
-            run_lexicmap(
-                [
-                    "search",
-                    "-d",
-                    str(index_dir),
-                    str(pass2_ref),
-                    "-o",
-                    str(pass2_search),
-                    "-q",
-                    "70",
-                    "-i",
-                    "70",
-                    "-p",
-                    "13",
-                    "-P",
-                    "14",
-                    "--seed-max-gap",
-                    "100",
-                    "--seed-max-dist",
-                    "2000",
-                    "-a",
-                ],
-                f"pass2-{round_label}-search",
-            )
-
-            logger.info("  Running pass2 %s subseq...", round_label)
-            run_lexicmap(
-                [
-                    "utils",
-                    "subseq",
-                    "-d",
-                    str(index_dir),
-                    "-f",
-                    str(pass2_search),
-                    "-o",
-                    str(pass2_subseq),
-                ],
-                f"pass2-{round_label}-subseq",
-            )
-
-            pair_stats = _load_subseq_pair_stats(pass2_search)
+        for round_result in search_result.rounds:
             resolution = _resolve_subseq_hits(
-                pass2_subseq,
-                active_pairs,
+                round_result.subseq_fasta,
+                pairs,
                 locus_md5s,
                 overlay_dir,
                 register_novel,
                 locus_infos,
-                pair_stats,
+                round_result.pair_stats,
                 schema=schema,
                 batch=batch,
                 input_sha256_by_genome=input_sha256_by_genome or {},
+                interval_map=_load_contig_interval_map(merged_dir),
+                compatibility_resolve=False,
             )
             # C2: candidate emission is source; found used only as fallback for v1 compat count.
             # All hits (rep+chunks) become CandidateCall regardless; ledger receives full before any row.
@@ -1308,36 +1465,15 @@ def stage_pass2(
 
         logger.info("  Newly typed by pass2: %d pairs", len(newly_typed))
 
-        # Register novel candidates sequentially (write-lock safe, mirrors
-        # stage_type review #7 and stage_pass3). Build (locus, md5) -> overlay
-        # allele_id map so additional genomes with the same md5 reuse the id
-        # (idempotence, review #3).
-        registered: dict[tuple[str, str], str] = {}
-        novel_cache: dict = {}
-        n_registered = 0
+        # C2/Todo10: pass2 is now a pure candidate producer. Do not register
+        # novel alleles or assign allele IDs in this stage; C5/C6 will perform
+        # registration after centralized resolution/state commits.
         if register_novel and novel_candidates:
-            for cand in sorted(novel_candidates, key=lambda c: (c["locus"], c["md5"], c["genome"])):
-                nkey = (cand["locus"], cand["md5"])
-                if nkey in registered:
-                    continue
-                new_aid, _warn = register_novel_allele(
-                    alleles_dir,
-                    cand["locus"],
-                    cand["seq"],
-                    cand["md5"],
-                    cand["genome"],
-                    cand["pident"],
-                    cand["qcov"],
-                    novel_registry=novel_registry,
-                    _cache=novel_cache,
-                    overlay_dir=overlay_dir,
-                    min_divergence_warn=novel_warn_identity,
-                    write_lmdb=novel_lmdb,
-                )
-                if new_aid:
-                    registered[nkey] = str(new_aid)
-                    n_registered += 1
-            logger.info("  Registered novel: %d alleles", n_registered)
+            logger.info(
+                "  Deferred pass2 novel registration for %d candidate sequences",
+                len(novel_candidates),
+            )
+        n_registered = 0
 
         pass2_candidate_calls = combine_multi_allele_candidate_rounds(
             tuple(pass2_candidate_rounds),
@@ -1441,9 +1577,7 @@ def stage_pass3(
         pass3_mode == "auto" and len(low_id_pairs) >= pass3_fast_threshold
     )
 
-    found_fast: dict[tuple[str, str], str] = {}
-    pair_md5_fast: dict[tuple[str, str], str] = {}
-    novel_candidates_fast: list[dict] = []
+    pass3_interval_map = _load_contig_interval_map(merged_dir)
     fast_evidence_list: list[SubseqCandidateEvidence] = []
     pass3_candidate_rounds: list[tuple[CandidateCall, ...]] = []
 
@@ -1531,99 +1665,60 @@ def stage_pass3(
 
                     if rescue_result:
                         rebuilt, md5_f, qc_dict = rescue_result
-                        md5_r = md5_seq(rc(rebuilt))
-                        allele_id = ""
-                        if lmdb_lk:
-                            allele_id = lmdb_lk.get(md5_f, "") or lmdb_lk.get(md5_r, "")
-                        if not allele_id and overlay_dir:
-                            allele_id = overlay_lookup(overlay_dir, loc, md5_f) or overlay_lookup(
-                                overlay_dir, loc, md5_r
-                            )
-
-                        if allele_id:
-                            found_fast[pair] = allele_id
-                            # synthesize SubseqCandidateEvidence-like for fast-path bridge (smallest to apply evidence-driven to fast accepted)
-                            fstart = min(sstart, send)
-                            fend = max(sstart, send)
-                            fstrand = sstr or ("+" if sstart <= send else "-")
-                            fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
-                            fev: SubseqCandidateEvidence = {
-                                "genome": gid,
-                                "locus": loc,
-                                "allele_id": allele_id,
-                                "query_id": "",
-                                "raw_subject": f"{gid}:{fstart}-{fend}",
-                                "pseudogenome_start": str(fstart),
-                                "pseudogenome_end": str(fend),
-                                "contig": gid,
-                                "contig_start": str(fstart),
-                                "contig_end": str(fend),
-                                "strand": fstrand,
-                                "alignment_cigar": f"{len(rebuilt)}M",
-                                "alignment_score": str(len(rebuilt)),
-                                "sequence_md5": md5_f,
-                                "sequence_sha256": fsha,
-                                "qc_overall": qc_dict.get("qc_overall", "PASS"),
-                                "qc_query_covered": qc_dict.get("qc_query_covered", "PASS"),
-                                "qc_len_ok": qc_dict.get("qc_len_ok", "PASS"),
-                                "qc_no_ambig": qc_dict.get("qc_no_ambig", "PASS"),
-                                "qc_in_frame": qc_dict.get("qc_in_frame", "PASS"),
-                                "qc_start_codon": qc_dict.get("qc_start_codon", "PASS"),
-                                "qc_stop_codon": qc_dict.get("qc_stop_codon", "PASS"),
-                                "qc_no_internal_stop": qc_dict.get("qc_no_internal_stop", "PASS"),
-                                "decision_reason": "exact_known",
-                            }
-                            fast_evidence_list.append(fev)
-                            break
-                        if register_novel and qc_dict["qc_overall"] == "PASS":
-                            cand = {
-                                "locus": loc,
-                                "seq": rebuilt,
-                                "md5": md5_f,
-                                "genome": gid,
-                                "pident": pident,
-                                "qcov": qcov,
-                            }
-                            novel_candidates_fast.append(cand)
-                            pair_md5_fast[pair] = md5_f
-                            # synth ev for fast novel/registered too
-                            fstart = min(sstart, send)
-                            fend = max(sstart, send)
-                            fstrand = sstr or ("+" if sstart <= send else "-")
-                            fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
-                            fev: SubseqCandidateEvidence = {
+                        # C2: fast rescue is evidence production only. Exact lookup,
+                        # allele assignment, and novel registration belong downstream.
+                        fstart = min(sstart, send)
+                        fend = max(sstart, send)
+                        fcontig, fcstart, fcend = _contig_fields_for_pseudogenome_hit(
+                            pass3_interval_map, gid, fstart, fend
+                        )
+                        fstrand = sstr or ("+" if sstart <= send else "-")
+                        fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
+                        fast_evidence_list.append(
+                            {
                                 "genome": gid,
                                 "locus": loc,
                                 "allele_id": "",
-                                "query_id": "",
+                                "query_id": row.get("query", ""),
                                 "raw_subject": f"{gid}:{fstart}-{fend}",
                                 "pseudogenome_start": str(fstart),
                                 "pseudogenome_end": str(fend),
-                                "contig": gid,
-                                "contig_start": str(fstart),
-                                "contig_end": str(fend),
+                                "contig": fcontig,
+                                "contig_start": str(fcstart),
+                                "contig_end": str(fcend),
                                 "strand": fstrand,
                                 "alignment_cigar": f"{len(rebuilt)}M",
                                 "alignment_score": str(len(rebuilt)),
                                 "sequence_md5": md5_f,
                                 "sequence_sha256": fsha,
-                                "qc_overall": qc_dict.get("qc_overall", "PASS"),
-                                "qc_query_covered": qc_dict.get("qc_query_covered", "PASS"),
-                                "qc_len_ok": qc_dict.get("qc_len_ok", "PASS"),
-                                "qc_no_ambig": qc_dict.get("qc_no_ambig", "PASS"),
-                                "qc_in_frame": qc_dict.get("qc_in_frame", "PASS"),
-                                "qc_start_codon": qc_dict.get("qc_start_codon", "PASS"),
-                                "qc_stop_codon": qc_dict.get("qc_stop_codon", "PASS"),
-                                "qc_no_internal_stop": qc_dict.get("qc_no_internal_stop", "PASS"),
-                                "decision_reason": "novel_candidate",
+                                "input_sha256": str(
+                                    (input_sha256_by_genome or {}).get(
+                                        gid, SequenceDigest("")
+                                    )
+                                ),
+                                "qc_overall": qc_dict.get("qc_overall", "FAIL"),
+                                "qc_query_covered": qc_dict.get(
+                                    "qc_query_covered", "FAIL"
+                                ),
+                                "qc_len_ok": qc_dict.get("qc_len_ok", "FAIL"),
+                                "qc_no_ambig": qc_dict.get("qc_no_ambig", "FAIL"),
+                                "qc_in_frame": qc_dict.get("qc_in_frame", "FAIL"),
+                                "qc_start_codon": qc_dict.get(
+                                    "qc_start_codon", "FAIL"
+                                ),
+                                "qc_stop_codon": qc_dict.get("qc_stop_codon", "FAIL"),
+                                "qc_no_internal_stop": qc_dict.get(
+                                    "qc_no_internal_stop", "FAIL"
+                                ),
+                                "decision_reason": "candidate_reconstructed",
                             }
-                            fast_evidence_list.append(fev)
-                            break
+                        )
 
                 if lmdb_lk:
                     lmdb_lk.close()
 
-    unrescued_pairs = low_id_pairs - set(found_fast.keys()) - set(pair_md5_fast.keys())
+    # Finder evidence never resolves a pair; full search remains eligible for all pairs.
+    unrescued_pairs = set(low_id_pairs)
 
     if run_fast and not run_full and unrescued_pairs:
         run_full = pass3_mode == "auto"
@@ -1669,82 +1764,40 @@ def stage_pass3(
             novel_all: list[dict] = []
             pair_md5_all: dict[tuple[str, str], str] = {}
             candidate_rounds: list[tuple[CandidateCall, ...]] = []
-            reference_rounds = _planned_multi_allele_reference_rounds(
-                alleles_dir,
-                round_loci,
-                ref_mode,
-                ref_options,
+            search_result = run_multi_allele_search(
+                LexicMapMultiSearchRequest(
+                    stage="pass3",
+                    index_dir=index_dir,
+                    alleles_dir=alleles_dir,
+                    output_dir=output.parent,
+                    loci=tuple(round_loci),
+                    reference_options=EngineMultiAlleleReferenceOptions(
+                        mode=ref_mode,
+                        reps_per_length=ref_options.reps_per_length,
+                        exhaustive_chunk_size=max(1, ref_options.max_alleles_per_locus),
+                    ),
+                    thresholds=LexicMapMultiSearchThresholds(
+                        min_qcov=60,
+                        min_identity=80,
+                    ),
+                    label_prefix=label,
+                ),
+                run_lexicmap,
             )
-            for round_plan in reference_rounds:
-                active_pairs = pairs
-                active_loci = {locus for _, locus in active_pairs}
-                records = tuple(
-                    record for record in round_plan.records if record.locus in active_loci
-                )
-                if not records:
-                    continue
-                round_label = label or round_plan.label
-                if round_plan.mode == "all":
-                    round_label = f"{label}_{round_plan.label}" if label else round_plan.label
-                suffix = f"_{round_label}" if round_label else ""
-                pass3_ref = output.parent / f"pass3_reference{suffix}.fasta"
-                pass3_search = output.parent / f"res_pass3{suffix}.tsv"
-                pass3_subseq = output.parent / f"extracted_pass3{suffix}.fasta"
-                with open(pass3_ref, "w", encoding="utf-8") as out:
-                    seq_count = write_reference_fasta(out, records)
-                logger.info("  Pass3 %s reference: %d sequences", round_label, seq_count)
-
-                run_lexicmap(
-                    [
-                        "search",
-                        "-d",
-                        str(index_dir),
-                        str(pass3_ref),
-                        "-o",
-                        str(pass3_search),
-                        "-q",
-                        "60",
-                        "-i",
-                        "80",
-                        "-p",
-                        "13",
-                        "-P",
-                        "14",
-                        "--seed-max-gap",
-                        "100",
-                        "--seed-max-dist",
-                        "2000",
-                        "-a",
-                    ],
-                    f"pass3-{round_label}-search",
-                )
-
-                run_lexicmap(
-                    [
-                        "utils",
-                        "subseq",
-                        "-d",
-                        str(index_dir),
-                        "-f",
-                        str(pass3_search),
-                        "-o",
-                        str(pass3_subseq),
-                    ],
-                    f"pass3-{round_label}-subseq",
-                )
-
-                pair_stats = _load_subseq_pair_stats(pass3_search)
+            for round_result in search_result.rounds:
                 resolution = _resolve_subseq_hits(
-                    pass3_subseq,
-                    active_pairs,
+                    round_result.subseq_fasta,
+                    pairs,
                     locus_md5s,
                     overlay_dir,
                     register_novel,
                     locus_infos,
-                    pair_stats,
+                    round_result.pair_stats,
                     schema=schema,
                     batch=batch,
                     input_sha256_by_genome=input_sha256_by_genome or {},
+                    interval_map=_load_contig_interval_map(merged_dir),
+                    compatibility_resolve=False,
                 )
                 # C2: candidates sole source; legacy found only fallback
                 typed = resolution.found
@@ -1774,14 +1827,10 @@ def stage_pass3(
                 if lk:
                     lk.close()
 
-    found = {**found_fast, **found_full}
-    pair_md5 = {**pair_md5_fast, **pair_md5_full}
-    novel_candidates = novel_candidates_fast + novel_candidates_full
-
     logger.info(
-        "  Fast-path rescued: %d, Full-path rescued: %d",
-        len(found_fast) + len(pair_md5_fast),
-        len(found_full) + len(pair_md5_full),
+        "  Candidate evidence produced: fast=%d, full=%d",
+        len(fast_evidence_list),
+        sum(len(round_calls) for round_calls in pass3_candidate_rounds),
     )
 
     pass3_candidate_calls = combine_multi_allele_candidate_rounds(
@@ -5669,6 +5718,7 @@ def run_batch_pipeline(
                 max_alleles_per_locus=200,
                 reps_per_length=args.multi_allele_reps_per_length,
             ),
+            merged_dir=batch_merged_dir,
             schema=schema,
             batch=batch,
             input_sha256_by_genome=input_sha256_by_genome,

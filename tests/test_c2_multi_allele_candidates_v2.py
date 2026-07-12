@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import cgmlst.engines.lexicmap as _lex_mod_for_monkey  # for test monkey only
 import cgmlst_run as runner
 from cgmlst import alleles
 from cgmlst.contracts import CANDIDATE_LEDGER_V1_COLUMNS, parse_candidate_ledger_rows
-from cgmlst.engines.lexicmap import candidate_call_from_subseq_evidence
+from cgmlst.engines.lexicmap import (
+    LexicMapMultiSearchRequest,
+    LexicMapMultiSearchResult,
+    LexicMapMultiSearchRoundResult,
+    LexicMapMultiSearchThresholds,
+    candidate_call_from_subseq_evidence,
+    run_multi_allele_search,
+)
 from cgmlst.engines.multi_allele import (
     AlleleRecord,
     MultiAlleleCandidateLedgerTarget,
@@ -129,6 +134,84 @@ def _one_round() -> tuple[MultiAlleleReferenceRound, ...]:
     )
 
 
+def _fake_search_result(
+    tmp_path: Path,
+    rounds: tuple[MultiAlleleReferenceRound, ...],
+) -> LexicMapMultiSearchResult:
+    return LexicMapMultiSearchResult(
+        rounds=tuple(
+            LexicMapMultiSearchRoundResult(
+                plan=round_plan,
+                label=round_plan.label,
+                reference_fasta=tmp_path / f"reference_{round_plan.label}.fasta",
+                search_tsv=tmp_path / f"search_{round_plan.label}.tsv",
+                subseq_fasta=tmp_path / f"subseq_{round_plan.label}.fasta",
+                pair_stats={},
+            )
+            for round_plan in rounds
+        ),
+    )
+
+
+def test_engine_runs_and_parses_all_chunks_before_caller_resolution(tmp_path: Path) -> None:
+    alleles_dir = tmp_path / "alleles"
+    alleles_dir.mkdir()
+    (alleles_dir / "LOC1.fasta").write_text(
+        ">a1\nAAAAAAAAAAAA\n>a2\nCCCCCCCCCCCC\n>a3\nGGGGGGGGGGGG\n",
+        encoding="utf-8",
+    )
+    calls: list[tuple[list[str], str]] = []
+
+    def fake_lexicmap(args: list[str], desc: str, log: bool = True) -> None:
+        del log
+        calls.append((args, desc))
+        output = Path(args[args.index("-o") + 1])
+        if args[0] == "search":
+            reference = Path(args[3])
+            query = reference.read_text(encoding="utf-8").splitlines()[0][1:]
+            allele = query.rsplit("__allele__", 1)[-1]
+            output.write_text(
+                "query\tsgenome\tsseqid\tsstart\tsend\tsstr\tpident\tqcovHSP\tbitscore\n"
+                f"{query}\tg1\tg1:{allele}-{allele}\t{allele}\t{allele}\t+\t90\t95\t42\n",
+                encoding="utf-8",
+            )
+        else:
+            output.write_text(">g1:1-12 query=LOC1__allele__1\nAAAAAAAAAAAA\n", encoding="utf-8")
+
+    result = run_multi_allele_search(
+        LexicMapMultiSearchRequest(
+            stage="pass2",
+            index_dir=tmp_path / "index",
+            alleles_dir=alleles_dir,
+            output_dir=tmp_path / "out",
+            loci=("LOC1",),
+            reference_options=MultiAlleleReferenceOptions(
+                mode="representatives-then-full",
+                reps_per_length=1,
+                exhaustive_chunk_size=1,
+            ),
+            thresholds=LexicMapMultiSearchThresholds(min_qcov=70, min_identity=70),
+            label_prefix="representatives",
+        ),
+        fake_lexicmap,
+    )
+
+    assert [round_result.label for round_result in result.rounds] == [
+        "representatives",
+        "representatives_full_001",
+        "representatives_full_002",
+    ]
+    assert len(calls) == 6
+    assert all(
+        round_result.pair_stats == {("g1", "LOC1"): (90.0, 95.0)} for round_result in result.rounds
+    )
+    assert [call[1] for call in calls[::2]] == [
+        "pass2-representatives-search",
+        "pass2-representatives_full_001-search",
+        "pass2-representatives_full_002-search",
+    ]
+
+
 def test_rare_final_exhaustive_chunk_candidate_is_preserved_in_ledger(
     tmp_path: Path,
 ) -> None:
@@ -165,11 +248,49 @@ def test_rare_final_exhaustive_chunk_candidate_is_preserved_in_ledger(
     assert ledger.sha256
 
 
+def test_c2_producer_does_not_lookup_or_assign_alleles(tmp_path: Path) -> None:
+    class _LookupMustNotRun:
+        def get(self, _key: str, _default: str = "") -> str:
+            message = "finder performed allele lookup"
+            raise AssertionError(message)
+
+    sequence = "AAAAAAAAAAAA"
+    subseq = tmp_path / "producer_only.fasta"
+    subseq.write_text(
+        f">g1:5-16 query=LOC1__allele__749\n{sequence}\n",
+        encoding="utf-8",
+    )
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _LookupMustNotRun()},
+        None,
+        True,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        compatibility_resolve=False,
+    )
+
+    assert resolved.found == {}
+    assert resolved.novel_candidates == []
+    assert resolved.pair_md5 == {}
+    assert len(resolved.typed_candidates) == 1
+    candidate = resolved.typed_candidates[0]
+    assert candidate.acceptance is Acceptance.ACCEPTED
+    assert resolved.candidate_evidence[0]["allele_id"] == ""
+    assert candidate.decision_reason == "candidate_reconstructed"
+    assert candidate.query_allele_id == "749"
+
+
 def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    # Given: one locus has two independent exact rescue hits.
+    # Given: one locus has two independent exact rescue hits and real run identity.
     sequence = "AAAAAAAAAAAA"
     md5_value = hashlib.md5(sequence.encode()).hexdigest()
     subseq = tmp_path / "subseq.fasta"
@@ -186,23 +307,7 @@ def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
         lambda locus, seq_sha256: f"known_{locus}_{seq_sha256[:6]}",
     )
 
-    original_bridge = candidate_call_from_subseq_evidence
-
-    def _fake_bridge(ev: object, **kwargs: object) -> object:
-        c = original_bridge(ev, **kwargs)
-        # force ACCEPTED for this test (simulates proper run identity/context)
-        return replace(
-            c,
-            acceptance=Acceptance.ACCEPTED,
-            selected=True,
-            failure_reason=FailureReason.NONE,
-        )
-
-    monkeypatch.setattr(_lex_mod_for_monkey, "candidate_call_from_subseq_evidence", _fake_bridge)
-    # also on runner for any direct legacy refs in tests
-    runner._candidate_call_from_subseq_evidence = _fake_bridge  # noqa: SLF001
-
-    # When: subseq hits are converted to typed candidates and resolved.
+    # When: subseq hits are converted through the real bridge and resolved.
     resolved = _resolve_subseq_hits(
         subseq,
         {("g1", "LOC1")},
@@ -211,6 +316,9 @@ def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
         False,
         {"LOC1": _fragment_locus_info(len(sequence))},
         {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
     )
     finals = resolve_candidates(list(resolved.typed_candidates))
 
@@ -309,9 +417,10 @@ def test_stage_pass2_emits_ledger_without_mutating_results(
     output = tmp_path / "results.tsv"
     untyped.write_text("genome\tlocus\ng1\tLOC1\n", encoding="utf-8")
     monkeypatch.setattr(
-        runner, "_planned_multi_allele_reference_rounds", lambda *_args: _one_round()
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, _one_round()),
     )
-    monkeypatch.setattr(runner, "run_lexicmap", lambda *_args, **_kwargs: None)
 
     def fake_resolve(*_args: object, **_kwargs: object) -> SubseqResolutionResult:
         evidence = [_exact_candidate_evidence()]
@@ -358,8 +467,11 @@ def test_stage_pass2_representatives_then_full_keeps_same_pair_full_candidates(
             records=(AlleleRecord(locus="LOC1", allele_index=749, sequence="CCCCCCCCCCCC"),),
         ),
     )
-    monkeypatch.setattr(runner, "_planned_multi_allele_reference_rounds", lambda *_args: rounds)
-    monkeypatch.setattr(runner, "run_lexicmap", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, rounds),
+    )
 
     def fake_resolve(
         subseq_path: Path,
@@ -434,9 +546,10 @@ def test_stage_pass3_emits_ledger_without_rewriting_low_identity(
         writer.writeheader()
         writer.writerow(row)
     monkeypatch.setattr(
-        runner, "_planned_multi_allele_reference_rounds", lambda *_args: _one_round()
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, _one_round()),
     )
-    monkeypatch.setattr(runner, "run_lexicmap", lambda *_args, **_kwargs: None)
 
     def fake_resolve(*_args: object, **_kwargs: object) -> SubseqResolutionResult:
         evidence = [_exact_candidate_evidence()]
@@ -566,7 +679,7 @@ def test_749_via_real_plan_and_combine(tmp_path: Path) -> None:
         "qc_no_internal_stop": "SKIP:fragment",
         "decision_reason": "exact_known",
     }
-    schema = SchemaIdentity(schema_fingerprint=SequenceDigest("fp"), schema_code="c2")
+    schema = SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2")
     batch = BatchIdentity(run_id=RunId("r"), batch_id=BatchId("b"), ordinal=1)
     c749 = candidate_call_from_subseq_evidence(
         ev749,
@@ -577,3 +690,119 @@ def test_749_via_real_plan_and_combine(tmp_path: Path) -> None:
     combined = combine_multi_allele_candidate_rounds(((c749,),))
     assert any(cc.query_allele_id == "749" for cc in combined)
     assert combined[0].acceptance is Acceptance.ACCEPTED
+
+
+def test_bridge_rejects_malformed_identity_cigar_and_contradictory_qc() -> None:
+    schema = SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2")
+    batch = BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1)
+
+    bad_schema = _exact_candidate_evidence()
+    candidate = candidate_call_from_subseq_evidence(
+        bad_schema,
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("unknown"), schema_code="c2"),
+        batch=batch,
+        input_sha256=SequenceDigest("a" * 64),
+    )
+    assert candidate.acceptance is Acceptance.REJECTED
+    assert candidate.selected is False
+
+    bad_cigar = _exact_candidate_evidence()
+    bad_cigar["alignment_cigar"] = "junk"
+    candidate = candidate_call_from_subseq_evidence(
+        bad_cigar, schema=schema, batch=batch, input_sha256=SequenceDigest("a" * 64)
+    )
+    assert candidate.acceptance is Acceptance.REJECTED
+
+    contradictory_qc = _exact_candidate_evidence()
+    contradictory_qc["qc_query_covered"] = "FAIL"
+    candidate = candidate_call_from_subseq_evidence(
+        contradictory_qc, schema=schema, batch=batch, input_sha256=SequenceDigest("a" * 64)
+    )
+    assert candidate.acceptance is Acceptance.REJECTED
+    assert candidate.failure_reason is FailureReason.QC_FAILED
+
+
+def test_stage_merge_writes_pseudogenome_to_source_contig_sidecar(tmp_path: Path) -> None:
+    genome = tmp_path / "g1.fna"
+    genome.write_text(">contig_a\nAAAAAAAAAAAA\n>contig_b\nCCCCCCCCCCCC\n", encoding="ascii")
+    merged_dir = tmp_path / "merged"
+
+    runner.stage_merge([genome], merged_dir, min_contig=1, spacer="N" * 10)
+
+    sidecar = merged_dir / "contig_intervals.tsv"
+    assert sidecar.read_text(encoding="ascii").splitlines() == [
+        "genome\tcontig\tpseudo_start\tpseudo_end\tcontig_start\tcontig_end",
+        "g1\tcontig_a\t1\t12\t1\t12",
+        "g1\tcontig_b\t23\t34\t1\t12",
+    ]
+
+
+def test_subseq_candidate_maps_pseudogenome_coordinates_to_original_contig(
+    tmp_path: Path,
+) -> None:
+    sequence = "CCCCCCCCCCCC"
+    md5_value = hashlib.md5(sequence.encode()).hexdigest()
+    subseq = tmp_path / "subseq.fasta"
+    subseq.write_text(">g1:23-34 query=LOC1__allele__7\nCCCCCCCCCCCC\n", encoding="ascii")
+    interval_map = {
+        "g1": (
+            runner.PseudogenomeInterval("g1", "contig_a", 1, 12, 1, 12),
+            runner.PseudogenomeInterval("g1", "contig_b", 23, 34, 1, 12),
+        )
+    }
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _FakeLookup(md5_value, "7")},
+        None,
+        False,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        interval_map=interval_map,
+    )
+
+    candidate = resolved.typed_candidates[0]
+    assert candidate.acceptance is Acceptance.ACCEPTED
+    assert candidate.pseudogenome_start == 23
+    assert candidate.pseudogenome_end == 34
+    assert candidate.alignment.contig == "contig_b"
+    assert candidate.alignment.contig_start == 1
+    assert candidate.alignment.contig_end == 12
+
+
+def test_subseq_candidate_crossing_spacer_fails_closed_with_interval_map(tmp_path: Path) -> None:
+    sequence = "AAAAAAAAAAAA"
+    md5_value = hashlib.md5(sequence.encode()).hexdigest()
+    subseq = tmp_path / "subseq.fasta"
+    subseq.write_text(">g1:10-21 query=LOC1__allele__1\nAAAAAAAAAAAA\n", encoding="ascii")
+    interval_map = {
+        "g1": (
+            runner.PseudogenomeInterval("g1", "contig_a", 1, 12, 1, 12),
+            runner.PseudogenomeInterval("g1", "contig_b", 23, 34, 1, 12),
+        )
+    }
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _FakeLookup(md5_value, "1")},
+        None,
+        False,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        interval_map=interval_map,
+    )
+
+    candidate = resolved.typed_candidates[0]
+    assert resolved.found == {}
+    assert candidate.acceptance is Acceptance.REJECTED
+    assert candidate.selected is False
+    assert candidate.alignment.contig == ""
+    assert candidate.failure_reason is FailureReason.INVALID_COORDINATES

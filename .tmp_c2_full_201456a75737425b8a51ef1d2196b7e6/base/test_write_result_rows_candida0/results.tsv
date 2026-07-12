@@ -1,3 +1,0 @@
-genome	locus	allele_id	status	length	pident	qcov	extended	strand	genome_start	genome_end	md5	qc_overall	qc_query_covered	qc_len_ok	qc_no_ambig	qc_in_frame	qc_start_codon	qc_stop_codon	qc_no_internal_stop	note
-g1	LOC_PLUS	1	known	3	100.0	100.0	False	+	4	6	md5plus	PASS	PASS	PASS	PASS	PASS	PASS	PASS	PASS	
-g1	LOC_MINUS	2	known	3	100.0	100.0	False	-	7	9	md5minus	PASS	PASS	PASS	PASS	PASS	PASS	PASS	PASS	

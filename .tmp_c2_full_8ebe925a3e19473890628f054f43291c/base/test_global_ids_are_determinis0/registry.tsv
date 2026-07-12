@@ -1,3 +1,0 @@
-locus	allele_id	length	md5	source_count	source_overlays
-LOC1	3	9	6c063bc30dcfecabf9a8729711d2afff	1	overlay_b:LOC1:9
-LOC1	4	9	94c1db27f3629ad724bafbd8f33cc1b9	2	overlay_a:LOC1:3,overlay_b:LOC1:8
