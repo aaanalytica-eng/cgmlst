@@ -316,7 +316,7 @@ def candidate_call_from_subseq_evidence(
     )
     has_identity = (
         _is_sha256_hex(str(input_digest))
-        and schema.schema_fingerprint not in {SequenceDigest(""), SequenceDigest("unknown")}
+        and _has_schema_fingerprint(str(schema.schema_fingerprint))
         and bool(batch.run_id)
         and bool(batch.batch_id)
     )
@@ -325,14 +325,15 @@ def candidate_call_from_subseq_evidence(
         and cstart > 0
         and cend >= cstart
         and strand in {"+", "-"}
-        and bool(cigar)
+        and _valid_simple_match_cigar(cigar, max(0, pend - pstart + 1))
         and score > 0
         and _is_sha256_hex(sequence_sha256)
     )
     has_call_evidence = bool(ev.get("allele_id") or ev.get("decision_reason") == "novel_candidate")
-    is_accepted = has_identity and has_alignment and qc.overall and has_call_evidence
+    has_consistent_qc = _qc_fields_are_consistent(ev)
+    is_accepted = has_identity and has_alignment and has_consistent_qc and has_call_evidence
     failure = FailureReason.NONE if is_accepted else FailureReason.INVALID_COORDINATES
-    if has_identity and has_alignment and not qc.overall:
+    if has_identity and has_alignment and not has_consistent_qc:
         failure = FailureReason.QC_FAILED
     cid_src = "\0".join(
         (
@@ -387,6 +388,31 @@ def _int_or_zero(value: str) -> int:
         return int(value or "0")
     except ValueError:
         return 0
+
+
+def _valid_simple_match_cigar(value: str, expected_len: int) -> bool:
+    """Accept the current subseq bridge's concrete CIGAR evidence shape only."""
+    if not value.endswith("M"):
+        return False
+    try:
+        return int(value[:-1]) == expected_len and expected_len > 0
+    except ValueError:
+        return False
+
+
+def _qc_fields_are_consistent(ev: Mapping[str, str]) -> bool:
+    """Reject contradictory synthetic QC, while allowing documented fragment skips."""
+    if ev.get("qc_overall") != "PASS":
+        return False
+    core_fields = ("qc_query_covered", "qc_len_ok", "qc_no_ambig", "qc_in_frame")
+    if any(ev.get(field) != "PASS" for field in core_fields):
+        return False
+    codon_fields = ("qc_start_codon", "qc_stop_codon", "qc_no_internal_stop")
+    return all(ev.get(field) in {"PASS", "SKIP:fragment"} for field in codon_fields)
+
+
+def _has_schema_fingerprint(value: str) -> bool:
+    return bool(value) and value not in {"unknown", "c2-compat"}
 
 
 def _is_sha256_hex(value: str) -> bool:

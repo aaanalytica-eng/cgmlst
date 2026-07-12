@@ -577,3 +577,33 @@ def test_749_via_real_plan_and_combine(tmp_path: Path) -> None:
     combined = combine_multi_allele_candidate_rounds(((c749,),))
     assert any(cc.query_allele_id == "749" for cc in combined)
     assert combined[0].acceptance is Acceptance.ACCEPTED
+
+def test_bridge_rejects_malformed_identity_cigar_and_contradictory_qc() -> None:
+    schema = SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2")
+    batch = BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1)
+
+    bad_schema = _exact_candidate_evidence()
+    candidate = candidate_call_from_subseq_evidence(
+        bad_schema,
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("unknown"), schema_code="c2"),
+        batch=batch,
+        input_sha256=SequenceDigest("a" * 64),
+    )
+    assert candidate.acceptance is Acceptance.REJECTED
+    assert candidate.selected is False
+
+    bad_cigar = _exact_candidate_evidence()
+    bad_cigar["alignment_cigar"] = "junk"
+    candidate = candidate_call_from_subseq_evidence(
+        bad_cigar, schema=schema, batch=batch, input_sha256=SequenceDigest("a" * 64)
+    )
+    assert candidate.acceptance is Acceptance.REJECTED
+
+    contradictory_qc = _exact_candidate_evidence()
+    contradictory_qc["qc_query_covered"] = "FAIL"
+    candidate = candidate_call_from_subseq_evidence(
+        contradictory_qc, schema=schema, batch=batch, input_sha256=SequenceDigest("a" * 64)
+    )
+    assert candidate.acceptance is Acceptance.REJECTED
+    assert candidate.failure_reason is FailureReason.QC_FAILED
+
