@@ -1166,7 +1166,7 @@ def stage_pass2(
         dict[tuple[str, str], str],
         list[dict],
         dict[tuple[str, str], str],
-        list[SubseqCandidateEvidence],
+        list[tuple[CandidateCall, ...]],
     ]:
         round_loci = sorted({l for _, l in pairs})
         if not round_loci:
@@ -1174,7 +1174,7 @@ def stage_pass2(
         typed_all: dict[tuple[str, str], str] = {}
         novel_all: list[dict] = []
         pair_md5_all: dict[tuple[str, str], str] = {}
-        ev_all: list[SubseqCandidateEvidence] = []
+        candidate_rounds: list[tuple[CandidateCall, ...]] = []
         reference_rounds = _planned_multi_allele_reference_rounds(
             alleles_dir,
             round_loci,
@@ -1256,12 +1256,11 @@ def stage_pass2(
             typed = resolution.found
             novel = resolution.novel_candidates
             pair_md5 = resolution.pair_md5
-            evs = resolution.candidate_evidence
             typed_all.update(typed)
             novel_all.extend(novel)
             pair_md5_all.update(pair_md5)
-            ev_all.extend(evs)
-        return typed_all, novel_all, pair_md5_all, ev_all
+            candidate_rounds.append(tuple(resolution.typed_candidates))
+        return typed_all, novel_all, pair_md5_all, candidate_rounds
 
     # Resolve extracted subseq records -> known allele ids / novel candidates.
     # Shared with stage_pass3 (review #11). Wrapped in try/finally so a crash
@@ -1270,7 +1269,7 @@ def stage_pass2(
     try:
         first_mode: MultiAlleleReferenceMode = ref_options.mode
         first_label = "" if first_mode == "all" else "representatives"
-        newly_typed, novel_candidates, pair_md5, pass2_evs = _run_pass2_reference(
+        newly_typed, novel_candidates, pair_md5, pass2_candidate_rounds = _run_pass2_reference(
             no_hsp_pairs, first_label, first_mode, schema=schema, batch=batch
         )
 
@@ -1308,12 +1307,7 @@ def stage_pass2(
             logger.info("  Registered novel: %d alleles", n_registered)
 
         pass2_candidate_calls = combine_multi_allele_candidate_rounds(
-            (
-                tuple(
-                    _candidate_call_from_subseq_evidence(ev, schema=schema, batch=batch)
-                    for ev in pass2_evs
-                ),
-            ),
+            tuple(pass2_candidate_rounds),
         )
         if pass2_candidate_calls:
             ledger = write_multi_allele_candidate_ledger(
@@ -1417,7 +1411,7 @@ def stage_pass3(
     pair_md5_fast: dict[tuple[str, str], str] = {}
     novel_candidates_fast: list[dict] = []
     fast_evidence_list: list[SubseqCandidateEvidence] = []
-    pass3_full_evs: list[SubseqCandidateEvidence] = []
+    pass3_candidate_rounds: list[tuple[CandidateCall, ...]] = []
 
     # Fast path layer
     if run_fast:
@@ -1632,7 +1626,7 @@ def stage_pass3(
             dict[tuple[str, str], str],
             list[dict],
             dict[tuple[str, str], str],
-            list[SubseqCandidateEvidence],
+            list[tuple[CandidateCall, ...]],
         ]:
             round_loci = sorted({l for _, l in pairs})
             if not round_loci:
@@ -1640,7 +1634,7 @@ def stage_pass3(
             typed_all: dict[tuple[str, str], str] = {}
             novel_all: list[dict] = []
             pair_md5_all: dict[tuple[str, str], str] = {}
-            ev_all: list[SubseqCandidateEvidence] = []
+            candidate_rounds: list[tuple[CandidateCall, ...]] = []
             reference_rounds = _planned_multi_allele_reference_rounds(
                 alleles_dir,
                 round_loci,
@@ -1721,17 +1715,21 @@ def stage_pass3(
                 typed = resolution.found
                 novel = resolution.novel_candidates
                 pair_md5 = resolution.pair_md5
-                evs = resolution.candidate_evidence
                 typed_all.update(typed)
                 novel_all.extend(novel)
                 pair_md5_all.update(pair_md5)
-                ev_all.extend(evs)
-            return typed_all, novel_all, pair_md5_all, ev_all
+                candidate_rounds.append(tuple(resolution.typed_candidates))
+            return typed_all, novel_all, pair_md5_all, candidate_rounds
 
         try:
             first_mode: MultiAlleleReferenceMode = ref_options.mode
             first_label = "" if first_mode == "all" else "representatives"
-            found_full, novel_candidates_full, pair_md5_full, pass3_full_evs = _run_pass3_reference(
+            (
+                found_full,
+                novel_candidates_full,
+                pair_md5_full,
+                pass3_candidate_rounds,
+            ) = _run_pass3_reference(
                 unrescued_pairs, first_label, first_mode, schema=schema, batch=batch
             )
         except CgmlstError as e:
@@ -1755,8 +1753,9 @@ def stage_pass3(
         (
             tuple(
                 _candidate_call_from_subseq_evidence(ev, schema=schema, batch=batch)
-                for ev in (fast_evidence_list + pass3_full_evs)
+                for ev in fast_evidence_list
             ),
+            *tuple(pass3_candidate_rounds),
         ),
     )
     if pass3_candidate_calls:
@@ -5520,7 +5519,7 @@ def resolve_pass1_reference(explicit_ref: Path | None) -> Path:
 
 
 def run_batch_pipeline(
-    batch_files: list[Path], args, batch_idx: int
+    batch_files: list[Path], args, batch_idx: int, run_id: str
 ) -> tuple[Path, Path, Path, Path, Path]:
 
     stage = args.stage
@@ -6496,7 +6495,7 @@ def main() -> None:
         )
 
         b_res, b_unt, b_tmp_dir, b_merged_dir, b_index_dir = run_batch_pipeline(
-            current_batch, args, batch_idx
+            current_batch, args, batch_idx, run_id
         )
 
         append_tsv_results(b_res, output)
