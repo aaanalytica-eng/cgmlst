@@ -710,8 +710,13 @@ def _resolve_one_subseq_record(
     This is split out of _resolve_subseq_hits so the loop body and the
     trailing-record flush share one implementation (no second copy to drift).
     """
-    # C5: use shared helper (cleanliness per reviewer-general-3)
-    _ensure_portable_overlay(overlay_dir)
+    # C5: use shared helper (cleanliness per reviewer-general-3).
+    # C2 (first binding slice): the pure lossless producer path
+    # (compatibility_resolve=False) must not invoke any canonical/overlay/global
+    # resolution machinery - overlay materialization only matters for the
+    # compatibility lookup path below. Deferred to the C4 resolver otherwise.
+    if compatibility_resolve:
+        _ensure_portable_overlay(overlay_dir)
     hparts = header.split()
     raw_subject = hparts[0]
     subject_parts = raw_subject.rsplit(":", 1)
@@ -757,10 +762,60 @@ def _resolve_one_subseq_record(
         valid_lengths=info.valid_lengths,
         relaxed_checks=info.catalog_relaxed_checks,
     )
-    if qc["qc_overall"] != "PASS":
-        return
     md5_val = hashlib.md5(seq.encode()).hexdigest()
     md5_rc = hashlib.md5(rc(seq).encode()).hexdigest()
+    # C2: pure producer path emits ALL reconstructed candidates regardless of
+    # QC outcome. QC data is attached so the C4 resolver can decide acceptance;
+    # the producer never drops evidence. QC-failing candidates get REJECTED
+    # acceptance with FailureReason.QC_FAILED via candidate_call_from_subseq_evidence.
+    if not compatibility_resolve:
+        # Contig boundary rejection still applies (structural invalidity, not QC).
+        if interval_map and not contig_name:
+            candidate_evidence.append(
+                _subseq_candidate_evidence(
+                    genome=genome,
+                    locus=locus,
+                    allele_id="",
+                    query_id=query_id,
+                    raw_subject=raw_subject,
+                    interval_start=interval_start,
+                    interval_end=interval_end,
+                    contig=contig_name,
+                    contig_start=contig_start,
+                    contig_end=contig_end,
+                    strand=strand,
+                    seq=seq,
+                    md5_val=md5_val,
+                    qc=qc,
+                    decision_reason="rejected_contig_boundary",
+                    input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
+                )
+            )
+            return
+        candidate_evidence.append(
+            _subseq_candidate_evidence(
+                genome=genome,
+                locus=locus,
+                allele_id="",
+                query_id=query_id,
+                raw_subject=raw_subject,
+                interval_start=interval_start,
+                interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
+                strand=strand,
+                seq=seq,
+                md5_val=md5_val,
+                qc=qc,
+                decision_reason="candidate_reconstructed",
+                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
+            )
+        )
+        return
+    # Legacy compatibility path: QC gate filters before resolution.
+    if qc["qc_overall"] != "PASS":
+        return
     if interval_map and not contig_name:
         candidate_evidence.append(
             _subseq_candidate_evidence(
@@ -779,28 +834,6 @@ def _resolve_one_subseq_record(
                 md5_val=md5_val,
                 qc=qc,
                 decision_reason="rejected_contig_boundary",
-                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
-            )
-        )
-        return
-    if not compatibility_resolve:
-        candidate_evidence.append(
-            _subseq_candidate_evidence(
-                genome=genome,
-                locus=locus,
-                allele_id="",
-                query_id=query_id,
-                raw_subject=raw_subject,
-                interval_start=interval_start,
-                interval_end=interval_end,
-                contig=contig_name,
-                contig_start=contig_start,
-                contig_end=contig_end,
-                strand=strand,
-                seq=seq,
-                md5_val=md5_val,
-                qc=qc,
-                decision_reason="candidate_reconstructed",
                 input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
             )
         )
@@ -1326,13 +1359,10 @@ def stage_pass2(
     if batch is None:
         batch = BatchIdentity(run_id=RunId("c2-compat"), batch_id=BatchId("batch_0"), ordinal=0)
 
-    # C5 wiring (symmetric to stage_type): ensure portable stores see existing
-    # overlay novels for get_global_allele_id during pass2 novel handling.
-    if overlay_dir:
-        try:
-            load_overlay_fasta(overlay_dir)
-        except Exception:
-            pass
+    # C2/Todo10: pass2 is a pure candidate producer. It performs no canonical,
+    # overlay, or global allele resolution, so the legacy overlay materialization
+    # (load_overlay_fasta) is intentionally NOT run here - overlay/global lookup
+    # is deferred to the C4 resolver / C5 store after centralized resolution.
 
     # Load all pairs present in results.tsv
     found_pairs: set[tuple[str, str]] = set()
@@ -1546,12 +1576,11 @@ def stage_pass3(
     if batch is None:
         batch = BatchIdentity(run_id=RunId("c2-compat"), batch_id=BatchId("batch_0"), ordinal=0)
 
-    # C5 wiring: load overlay for portable lookup in pass3 novel rescue path.
-    if overlay_dir:
-        try:
-            load_overlay_fasta(overlay_dir)
-        except Exception:
-            pass
+    # C2/Todo10: pass3 is a pure candidate producer. Fast (parasail) and full
+    # (LexicMap) paths only reconstruct + QC candidates; they perform no overlay,
+    # canonical, or global allele resolution, so the legacy overlay
+    # materialization (load_overlay_fasta) is intentionally NOT run here.
+    # Overlay/global lookup is deferred to the C4 resolver / C5 store.
 
     low_id_loci = set()
     low_id_pairs = set()
