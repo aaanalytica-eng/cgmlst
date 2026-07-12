@@ -1,5 +1,0 @@
-locus	md5	global_allele_id	length	source_count	source_overlays
-b001	aec9b067297aca99aa7a06d2b554bcd8	3	20	3	ov1:b001:4,ov2:b001:4,ov3:b001:4
-b001	0ae797df3e792f3302662e0cf6d80de9	2	20	4	ov0:b001:3,ov1:b001:3,ov2:b001:3,ov3:b001:3
-b001	b6665374f25238ecc1222184807afb85	4	20	2	ov2:b001:5,ov3:b001:5
-b001	c01c573aaeb9ffa9dbc546a7d830abfa	5	30	4	ov0:b001:2,ov1:b001:2,ov2:b001:2,ov3:b001:2
