@@ -176,8 +176,6 @@ class SubseqCandidateEvidence(TypedDict):
     decision_reason: str
 
 
-
-
 @dataclass(frozen=True)
 class PseudogenomeInterval:
     """Closed 1-based mapping from a merged pseudogenome back to a source contig."""
@@ -222,7 +220,9 @@ def _write_contig_interval_map(merged_dir: Path, intervals: list[PseudogenomeInt
             )
 
 
-def _load_contig_interval_map(merged_dir: Path | None) -> dict[str, tuple[PseudogenomeInterval, ...]]:
+def _load_contig_interval_map(
+    merged_dir: Path | None,
+) -> dict[str, tuple[PseudogenomeInterval, ...]]:
     """Load a merge-stage interval sidecar, returning an empty map when unavailable."""
     if merged_dir is None:
         return {}
@@ -1692,24 +1692,16 @@ def stage_pass3(
                                 "sequence_md5": md5_f,
                                 "sequence_sha256": fsha,
                                 "input_sha256": str(
-                                    (input_sha256_by_genome or {}).get(
-                                        gid, SequenceDigest("")
-                                    )
+                                    (input_sha256_by_genome or {}).get(gid, SequenceDigest(""))
                                 ),
                                 "qc_overall": qc_dict.get("qc_overall", "FAIL"),
-                                "qc_query_covered": qc_dict.get(
-                                    "qc_query_covered", "FAIL"
-                                ),
+                                "qc_query_covered": qc_dict.get("qc_query_covered", "FAIL"),
                                 "qc_len_ok": qc_dict.get("qc_len_ok", "FAIL"),
                                 "qc_no_ambig": qc_dict.get("qc_no_ambig", "FAIL"),
                                 "qc_in_frame": qc_dict.get("qc_in_frame", "FAIL"),
-                                "qc_start_codon": qc_dict.get(
-                                    "qc_start_codon", "FAIL"
-                                ),
+                                "qc_start_codon": qc_dict.get("qc_start_codon", "FAIL"),
                                 "qc_stop_codon": qc_dict.get("qc_stop_codon", "FAIL"),
-                                "qc_no_internal_stop": qc_dict.get(
-                                    "qc_no_internal_stop", "FAIL"
-                                ),
+                                "qc_no_internal_stop": qc_dict.get("qc_no_internal_stop", "FAIL"),
                                 "decision_reason": "candidate_reconstructed",
                             }
                         )
