@@ -182,7 +182,7 @@ Your next move: execute this plan with a coding agent, or request a dual high-ac
   QA scenarios: happy: multiple overlapping HSPs are all emitted; failure: cross-spacer HSP is preserved as rejected evidence and never accepted. Evidence `.omo/evidence/task-9-ultimate-cgmlst-reliability.txt`.
   Commit: Y | `refactor(lexicmap): emit normalized pass1 candidate evidence`.
 
-- [ ] 10. Replace pass2/pass3 write-back with representative then exhaustive candidate search
+- [x] 10. Replace pass2/pass3 write-back with representative then exhaustive candidate search
   What to do / Must NOT do: Move representative generation/search to the LexicMap adapter. Implement deterministic farthest-first k-mer representatives by valid reference-relative length, then chunk every remaining allele for unresolved pairs. Preserve candidate multiplicity and coordinates; never write synthetic PASS/SKIP rows or clear coordinates. Deprecate pair dictionaries that overwrite multiple hits.
   Parallelization: Wave 2 | Blocked by: 5-7 | Blocks: 11,18 | Can parallelize with: 9,12.
   References: `cgmlst_run.py:649-1348`; `tests/test_multi_allele_reference_representatives.py`; `tests/test_untyped_no_hsp_pairs.py`.
