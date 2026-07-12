@@ -1308,36 +1308,15 @@ def stage_pass2(
 
         logger.info("  Newly typed by pass2: %d pairs", len(newly_typed))
 
-        # Register novel candidates sequentially (write-lock safe, mirrors
-        # stage_type review #7 and stage_pass3). Build (locus, md5) -> overlay
-        # allele_id map so additional genomes with the same md5 reuse the id
-        # (idempotence, review #3).
-        registered: dict[tuple[str, str], str] = {}
-        novel_cache: dict = {}
-        n_registered = 0
+        # C2/Todo10: pass2 is now a pure candidate producer. Do not register
+        # novel alleles or assign allele IDs in this stage; C5/C6 will perform
+        # registration after centralized resolution/state commits.
         if register_novel and novel_candidates:
-            for cand in sorted(novel_candidates, key=lambda c: (c["locus"], c["md5"], c["genome"])):
-                nkey = (cand["locus"], cand["md5"])
-                if nkey in registered:
-                    continue
-                new_aid, _warn = register_novel_allele(
-                    alleles_dir,
-                    cand["locus"],
-                    cand["seq"],
-                    cand["md5"],
-                    cand["genome"],
-                    cand["pident"],
-                    cand["qcov"],
-                    novel_registry=novel_registry,
-                    _cache=novel_cache,
-                    overlay_dir=overlay_dir,
-                    min_divergence_warn=novel_warn_identity,
-                    write_lmdb=novel_lmdb,
-                )
-                if new_aid:
-                    registered[nkey] = str(new_aid)
-                    n_registered += 1
-            logger.info("  Registered novel: %d alleles", n_registered)
+            logger.info(
+                "  Deferred pass2 novel registration for %d candidate sequences",
+                len(novel_candidates),
+            )
+        n_registered = 0
 
         pass2_candidate_calls = combine_multi_allele_candidate_rounds(
             tuple(pass2_candidate_rounds),
@@ -1563,6 +1542,9 @@ def stage_pass3(
                                 "alignment_score": str(len(rebuilt)),
                                 "sequence_md5": md5_f,
                                 "sequence_sha256": fsha,
+                                "input_sha256": str(
+                                    (input_sha256_by_genome or {}).get(gid, SequenceDigest(""))
+                                ),
                                 "qc_overall": qc_dict.get("qc_overall", "PASS"),
                                 "qc_query_covered": qc_dict.get("qc_query_covered", "PASS"),
                                 "qc_len_ok": qc_dict.get("qc_len_ok", "PASS"),
@@ -1607,6 +1589,9 @@ def stage_pass3(
                                 "alignment_score": str(len(rebuilt)),
                                 "sequence_md5": md5_f,
                                 "sequence_sha256": fsha,
+                                "input_sha256": str(
+                                    (input_sha256_by_genome or {}).get(gid, SequenceDigest(""))
+                                ),
                                 "qc_overall": qc_dict.get("qc_overall", "PASS"),
                                 "qc_query_covered": qc_dict.get("qc_query_covered", "PASS"),
                                 "qc_len_ok": qc_dict.get("qc_len_ok", "PASS"),

@@ -412,7 +412,8 @@ def _qc_fields_are_consistent(ev: Mapping[str, str]) -> bool:
 
 
 def _has_schema_fingerprint(value: str) -> bool:
-    return bool(value) and value not in {"unknown", "c2-compat"}
+    """Require the production schema fingerprint shape, not just a truthy label."""
+    return _is_sha256_hex(value)
 
 
 def _is_sha256_hex(value: str) -> bool:

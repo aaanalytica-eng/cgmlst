@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import cgmlst.engines.lexicmap as _lex_mod_for_monkey  # for test monkey only
 import cgmlst_run as runner
 from cgmlst import alleles
 from cgmlst.contracts import CANDIDATE_LEDGER_V1_COLUMNS, parse_candidate_ledger_rows
@@ -169,7 +167,7 @@ def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    # Given: one locus has two independent exact rescue hits.
+    # Given: one locus has two independent exact rescue hits and real run identity.
     sequence = "AAAAAAAAAAAA"
     md5_value = hashlib.md5(sequence.encode()).hexdigest()
     subseq = tmp_path / "subseq.fasta"
@@ -186,23 +184,7 @@ def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
         lambda locus, seq_sha256: f"known_{locus}_{seq_sha256[:6]}",
     )
 
-    original_bridge = candidate_call_from_subseq_evidence
-
-    def _fake_bridge(ev: object, **kwargs: object) -> object:
-        c = original_bridge(ev, **kwargs)
-        # force ACCEPTED for this test (simulates proper run identity/context)
-        return replace(
-            c,
-            acceptance=Acceptance.ACCEPTED,
-            selected=True,
-            failure_reason=FailureReason.NONE,
-        )
-
-    monkeypatch.setattr(_lex_mod_for_monkey, "candidate_call_from_subseq_evidence", _fake_bridge)
-    # also on runner for any direct legacy refs in tests
-    runner._candidate_call_from_subseq_evidence = _fake_bridge  # noqa: SLF001
-
-    # When: subseq hits are converted to typed candidates and resolved.
+    # When: subseq hits are converted through the real bridge and resolved.
     resolved = _resolve_subseq_hits(
         subseq,
         {("g1", "LOC1")},
@@ -211,6 +193,9 @@ def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
         False,
         {"LOC1": _fragment_locus_info(len(sequence))},
         {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
     )
     finals = resolve_candidates(list(resolved.typed_candidates))
 
@@ -566,7 +551,7 @@ def test_749_via_real_plan_and_combine(tmp_path: Path) -> None:
         "qc_no_internal_stop": "SKIP:fragment",
         "decision_reason": "exact_known",
     }
-    schema = SchemaIdentity(schema_fingerprint=SequenceDigest("fp"), schema_code="c2")
+    schema = SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2")
     batch = BatchIdentity(run_id=RunId("r"), batch_id=BatchId("b"), ordinal=1)
     c749 = candidate_call_from_subseq_evidence(
         ev749,
