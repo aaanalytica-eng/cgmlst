@@ -248,8 +248,7 @@ def _kmers(sequence: str) -> frozenset[str]:
     if len(sequence) <= KMER_SIZE:
         return frozenset((sequence,))
     return frozenset(
-        sequence[index : index + KMER_SIZE]
-        for index in range(len(sequence) - KMER_SIZE + 1)
+        sequence[index : index + KMER_SIZE] for index in range(len(sequence) - KMER_SIZE + 1)
     )
 
 

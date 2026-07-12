@@ -81,6 +81,9 @@ def _single_rescue_candidate(
         False,
         {"LOC1": _fragment_locus_info(len(sequence))},
         {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
     )
     return resolved.typed_candidates
 
@@ -103,6 +106,7 @@ def _exact_candidate_evidence() -> runner.SubseqCandidateEvidence:
         "alignment_score": "12",
         "sequence_md5": hashlib.md5(sequence.encode()).hexdigest(),
         "sequence_sha256": hashlib.sha256(sequence.encode("ascii")).hexdigest(),
+        "input_sha256": "a" * 64,
         "qc_overall": "PASS",
         "qc_query_covered": "PASS",
         "qc_len_ok": "PASS",
@@ -238,6 +242,8 @@ def test_accepted_rescue_candidate_has_required_alignment_hash_and_qc(
 
     # Then: accepted evidence is not synthetic or coordinate-less.
     candidate = candidates[0]
+    assert candidate.acceptance is Acceptance.ACCEPTED
+    assert candidate.genome.input_sha256 == SequenceDigest("a" * 64)
     assert candidate.engine is Engine.LEXICMAP
     assert candidate.engine_round is EngineRound.MULTI
     assert candidate.alignment.contig
@@ -273,6 +279,7 @@ def test_rescue_candidate_without_run_identity_fails_closed(tmp_path: Path) -> N
         "alignment_score": "12",
         "sequence_md5": hashlib.md5(sequence.encode()).hexdigest(),
         "sequence_sha256": hashlib.sha256(sequence.encode("ascii")).hexdigest(),
+        "input_sha256": "a" * 64,
         "qc_overall": "PASS",
         "qc_query_covered": "PASS",
         "qc_len_ok": "PASS",

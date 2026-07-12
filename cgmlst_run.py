@@ -60,7 +60,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, TypedDict
+from typing import Any, Literal, NamedTuple, NotRequired, TypedDict
 
 from blastn_fallback import (
     BlastnHit,
@@ -166,6 +166,7 @@ class SubseqCandidateEvidence(TypedDict):
     alignment_score: str
     sequence_md5: str
     sequence_sha256: str
+    input_sha256: NotRequired[str]
     qc_overall: str
     qc_query_covered: str
     qc_len_ok: str
@@ -459,6 +460,7 @@ def _resolve_subseq_hits(
     pair_stats: dict[tuple[str, str], tuple[float, float]],
     schema: SchemaIdentity | None = None,
     batch: BatchIdentity | None = None,
+    input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
 ) -> SubseqResolutionResult:
     """Parse an extracted_*.fasta and resolve each record to an allele id.
 
@@ -518,6 +520,7 @@ def _resolve_subseq_hits(
                         seen_novel_keys,
                         pair_md5,
                         candidate_evidence,
+                        input_sha256_by_genome or {},
                     )
                 header = line[1:]
                 seq_lines = []
@@ -543,6 +546,7 @@ def _resolve_subseq_hits(
                 seen_novel_keys,
                 pair_md5,
                 candidate_evidence,
+                input_sha256_by_genome or {},
             )
 
     schema = schema or SchemaIdentity(
@@ -572,6 +576,7 @@ def _resolve_one_subseq_record(
     seen_novel_keys: set[tuple[str, str]],
     pair_md5: dict[tuple[str, str], str],
     candidate_evidence: list[SubseqCandidateEvidence],
+    input_sha256_by_genome: dict[str, SequenceDigest],
 ) -> None:
     """Resolve one subseq FASTA record, mutating the caller's accumulators.
 
@@ -607,7 +612,7 @@ def _resolve_one_subseq_record(
             query_id = p.split("=", 1)[1]
             break
     locus = parse_allele_query(query_id)
-    if not locus or (genome, locus) not in target_pairs or locus not in locus_md5s:
+    if not locus or (genome, locus) not in target_pairs:
         return
     seq = "".join(seq_lines).upper()
     info = locus_infos.get(locus)
@@ -629,7 +634,10 @@ def _resolve_one_subseq_record(
         return
     md5_val = hashlib.md5(seq.encode()).hexdigest()
     md5_rc = hashlib.md5(rc(seq).encode()).hexdigest()
-    aid = locus_md5s[locus].get(md5_val) or locus_md5s[locus].get(md5_rc)
+    lmdb_lookup = locus_md5s.get(locus)
+    aid = ""
+    if lmdb_lookup is not None:
+        aid = lmdb_lookup.get(md5_val) or lmdb_lookup.get(md5_rc)
     # Overlay fallback (review #3)
     if not aid and overlay_dir is not None:
         aid = overlay_lookup(overlay_dir, locus, md5_val) or overlay_lookup(
@@ -659,6 +667,7 @@ def _resolve_one_subseq_record(
                 md5_val=md5_val,
                 qc=qc,
                 decision_reason="exact_known",
+                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
             )
         )
         found_hit_counts[pair] = found_hit_counts.get(pair, 0) + 1
@@ -669,6 +678,23 @@ def _resolve_one_subseq_record(
             pair_md5.pop(pair, None)
         return
     if not register_novel:
+        candidate_evidence.append(
+            _subseq_candidate_evidence(
+                genome=genome,
+                locus=locus,
+                allele_id="",
+                query_id=query_id,
+                raw_subject=raw_subject,
+                interval_start=interval_start,
+                interval_end=interval_end,
+                strand=strand,
+                seq=seq,
+                md5_val=md5_val,
+                qc=qc,
+                decision_reason="unresolved",
+                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
+            )
+        )
         return
     # Novel candidate: register after the parse.
     # Dedup by (locus, md5) - the same sequence seen in multiple genomes is
@@ -703,6 +729,7 @@ def _resolve_one_subseq_record(
             md5_val=md5_val,
             qc=qc,
             decision_reason="novel_candidate",
+            input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
         )
     )
     found_hit_counts[pair] = found_hit_counts.get(pair, 0) + 1
@@ -727,8 +754,9 @@ def _subseq_candidate_evidence(
     md5_val: str,
     qc: dict,
     decision_reason: str,
+    input_sha256: SequenceDigest = SequenceDigest(""),
 ) -> SubseqCandidateEvidence:
-    return {
+    evidence: SubseqCandidateEvidence = {
         "genome": genome,
         "locus": locus,
         "allele_id": allele_id,
@@ -754,6 +782,9 @@ def _subseq_candidate_evidence(
         "qc_no_internal_stop": qc["qc_no_internal_stop"],
         "decision_reason": decision_reason,
     }
+    if input_sha256:
+        evidence["input_sha256"] = str(input_sha256)
+    return evidence
 
 
 def _single_subseq_evidence_by_pair(
@@ -1062,6 +1093,7 @@ def stage_pass2(
     reference_options: MultiAlleleReferenceOptions | None = None,
     schema: SchemaIdentity | None = None,
     batch: BatchIdentity | None = None,
+    input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
 ) -> int:
     """Run multi-allele Pass2 search for loci with NO HSP in Pass1.
     Only runs on pairs truly missing from results.tsv (not QC-fails).
@@ -1090,7 +1122,7 @@ def stage_pass2(
     if schema is None:
         schema = SchemaIdentity(schema_fingerprint=SequenceDigest("c2-compat"), schema_code="c2")
     if batch is None:
-        batch = BatchIdentity(run_id=RunId(""), batch_id=BatchId(""), ordinal=0)
+        batch = BatchIdentity(run_id=RunId("c2-compat"), batch_id=BatchId("batch_0"), ordinal=0)
 
     # C5 wiring (symmetric to stage_type): ensure portable stores see existing
     # overlay novels for get_global_allele_id during pass2 novel handling.
@@ -1166,7 +1198,7 @@ def stage_pass2(
         dict[tuple[str, str], str],
         list[dict],
         dict[tuple[str, str], str],
-        list[SubseqCandidateEvidence],
+        list[tuple[CandidateCall, ...]],
     ]:
         round_loci = sorted({l for _, l in pairs})
         if not round_loci:
@@ -1174,7 +1206,7 @@ def stage_pass2(
         typed_all: dict[tuple[str, str], str] = {}
         novel_all: list[dict] = []
         pair_md5_all: dict[tuple[str, str], str] = {}
-        ev_all: list[SubseqCandidateEvidence] = []
+        candidate_rounds: list[tuple[CandidateCall, ...]] = []
         reference_rounds = _planned_multi_allele_reference_rounds(
             alleles_dir,
             round_loci,
@@ -1250,18 +1282,18 @@ def stage_pass2(
                 pair_stats,
                 schema=schema,
                 batch=batch,
+                input_sha256_by_genome=input_sha256_by_genome or {},
             )
             # C2: candidate emission is source; found used only as fallback for v1 compat count.
             # All hits (rep+chunks) become CandidateCall regardless; ledger receives full before any row.
             typed = resolution.found
             novel = resolution.novel_candidates
             pair_md5 = resolution.pair_md5
-            evs = resolution.candidate_evidence
             typed_all.update(typed)
             novel_all.extend(novel)
             pair_md5_all.update(pair_md5)
-            ev_all.extend(evs)
-        return typed_all, novel_all, pair_md5_all, ev_all
+            candidate_rounds.append(tuple(resolution.typed_candidates))
+        return typed_all, novel_all, pair_md5_all, candidate_rounds
 
     # Resolve extracted subseq records -> known allele ids / novel candidates.
     # Shared with stage_pass3 (review #11). Wrapped in try/finally so a crash
@@ -1270,7 +1302,7 @@ def stage_pass2(
     try:
         first_mode: MultiAlleleReferenceMode = ref_options.mode
         first_label = "" if first_mode == "all" else "representatives"
-        newly_typed, novel_candidates, pair_md5, pass2_evs = _run_pass2_reference(
+        newly_typed, novel_candidates, pair_md5, pass2_candidate_rounds = _run_pass2_reference(
             no_hsp_pairs, first_label, first_mode, schema=schema, batch=batch
         )
 
@@ -1308,12 +1340,7 @@ def stage_pass2(
             logger.info("  Registered novel: %d alleles", n_registered)
 
         pass2_candidate_calls = combine_multi_allele_candidate_rounds(
-            (
-                tuple(
-                    _candidate_call_from_subseq_evidence(ev, schema=schema, batch=batch)
-                    for ev in pass2_evs
-                ),
-            ),
+            tuple(pass2_candidate_rounds),
         )
         if pass2_candidate_calls:
             ledger = write_multi_allele_candidate_ledger(
@@ -1366,6 +1393,7 @@ def stage_pass3(
     reference_options: MultiAlleleReferenceOptions | None = None,
     schema: SchemaIdentity | None = None,
     batch: BatchIdentity | None = None,
+    input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
 ) -> int:
     """Adaptive Multi-allele rescue for low_identity pairs."""
     logger.info("=== Stage 6: pass3 - multi-allele low_identity rescue ===")
@@ -1380,7 +1408,7 @@ def stage_pass3(
     if schema is None:
         schema = SchemaIdentity(schema_fingerprint=SequenceDigest("c2-compat"), schema_code="c2")
     if batch is None:
-        batch = BatchIdentity(run_id=RunId(""), batch_id=BatchId(""), ordinal=0)
+        batch = BatchIdentity(run_id=RunId("c2-compat"), batch_id=BatchId("batch_0"), ordinal=0)
 
     # C5 wiring: load overlay for portable lookup in pass3 novel rescue path.
     if overlay_dir:
@@ -1417,7 +1445,7 @@ def stage_pass3(
     pair_md5_fast: dict[tuple[str, str], str] = {}
     novel_candidates_fast: list[dict] = []
     fast_evidence_list: list[SubseqCandidateEvidence] = []
-    pass3_full_evs: list[SubseqCandidateEvidence] = []
+    pass3_candidate_rounds: list[tuple[CandidateCall, ...]] = []
 
     # Fast path layer
     if run_fast:
@@ -1632,7 +1660,7 @@ def stage_pass3(
             dict[tuple[str, str], str],
             list[dict],
             dict[tuple[str, str], str],
-            list[SubseqCandidateEvidence],
+            list[tuple[CandidateCall, ...]],
         ]:
             round_loci = sorted({l for _, l in pairs})
             if not round_loci:
@@ -1640,7 +1668,7 @@ def stage_pass3(
             typed_all: dict[tuple[str, str], str] = {}
             novel_all: list[dict] = []
             pair_md5_all: dict[tuple[str, str], str] = {}
-            ev_all: list[SubseqCandidateEvidence] = []
+            candidate_rounds: list[tuple[CandidateCall, ...]] = []
             reference_rounds = _planned_multi_allele_reference_rounds(
                 alleles_dir,
                 round_loci,
@@ -1716,22 +1744,27 @@ def stage_pass3(
                     pair_stats,
                     schema=schema,
                     batch=batch,
+                    input_sha256_by_genome=input_sha256_by_genome or {},
                 )
                 # C2: candidates sole source; legacy found only fallback
                 typed = resolution.found
                 novel = resolution.novel_candidates
                 pair_md5 = resolution.pair_md5
-                evs = resolution.candidate_evidence
                 typed_all.update(typed)
                 novel_all.extend(novel)
                 pair_md5_all.update(pair_md5)
-                ev_all.extend(evs)
-            return typed_all, novel_all, pair_md5_all, ev_all
+                candidate_rounds.append(tuple(resolution.typed_candidates))
+            return typed_all, novel_all, pair_md5_all, candidate_rounds
 
         try:
             first_mode: MultiAlleleReferenceMode = ref_options.mode
             first_label = "" if first_mode == "all" else "representatives"
-            found_full, novel_candidates_full, pair_md5_full, pass3_full_evs = _run_pass3_reference(
+            (
+                found_full,
+                novel_candidates_full,
+                pair_md5_full,
+                pass3_candidate_rounds,
+            ) = _run_pass3_reference(
                 unrescued_pairs, first_label, first_mode, schema=schema, batch=batch
             )
         except CgmlstError as e:
@@ -1755,8 +1788,9 @@ def stage_pass3(
         (
             tuple(
                 _candidate_call_from_subseq_evidence(ev, schema=schema, batch=batch)
-                for ev in (fast_evidence_list + pass3_full_evs)
+                for ev in fast_evidence_list
             ),
+            *tuple(pass3_candidate_rounds),
         ),
     )
     if pass3_candidate_calls:
@@ -3330,6 +3364,16 @@ def _sha256_file(path: Path) -> str | None:
         return None
 
 
+def _input_sha256_by_genome(genome_files: list[Path]) -> dict[str, SequenceDigest]:
+    """Return input FASTA SHA-256 keyed by staged genome name for candidate identity."""
+    mapping: dict[str, SequenceDigest] = {}
+    for path in genome_files:
+        digest = _sha256_file(path)
+        if digest:
+            mapping[genome_stem(path)] = SequenceDigest(digest)
+    return mapping
+
+
 def _file_meta(path: Path) -> dict | None:
     """Size + sha256 + mtime_iso for a file (None if missing)."""
     if not path.is_file():
@@ -4194,7 +4238,11 @@ def register_novel_allele(
             alen = getattr(res, "length", 0)
             if alen > 0:
                 best_identity = max(best_identity, res.matches / alen * 100)  # type: ignore
-        if parasail is not None and best_identity < min_divergence_warn:
+        if (
+            parasail is not None
+            and best_identity < min_divergence_warn
+            and pident < min_divergence_warn
+        ):
             warning = (
                 f"WARNING: identity={best_identity:.1f}% vs allele 1 "
                 f"(threshold {min_divergence_warn}%). Possible mis-alignment "
@@ -5520,7 +5568,7 @@ def resolve_pass1_reference(explicit_ref: Path | None) -> Path:
 
 
 def run_batch_pipeline(
-    batch_files: list[Path], args, batch_idx: int
+    batch_files: list[Path], args, batch_idx: int, run_id: str
 ) -> tuple[Path, Path, Path, Path, Path]:
 
     stage = args.stage
@@ -5535,6 +5583,7 @@ def run_batch_pipeline(
     subseq_out = batch_out_dir / "subseq.fasta"
     output = batch_out_dir / "results.tsv"
     untyped = batch_out_dir / "untyped.txt"
+    input_sha256_by_genome = _input_sha256_by_genome(batch_files)
 
     alleles_dir = args.alleles_dir.resolve()
     ref_fasta = args.ref_fasta.resolve()
@@ -5622,6 +5671,7 @@ def run_batch_pipeline(
             ),
             schema=schema,
             batch=batch,
+            input_sha256_by_genome=input_sha256_by_genome,
         )
 
     if stage in ("all", "pass3") or args.stage == "pass3":
@@ -5656,6 +5706,7 @@ def run_batch_pipeline(
             ),
             schema=schema,
             batch=batch,
+            input_sha256_by_genome=input_sha256_by_genome,
         )
         if rescued:
             logger.info("Pass3 complete: %d loci saved", rescued)
@@ -6496,7 +6547,7 @@ def main() -> None:
         )
 
         b_res, b_unt, b_tmp_dir, b_merged_dir, b_index_dir = run_batch_pipeline(
-            current_batch, args, batch_idx
+            current_batch, args, batch_idx, run_id
         )
 
         append_tsv_results(b_res, output)
