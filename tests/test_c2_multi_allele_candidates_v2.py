@@ -42,6 +42,8 @@ from cgmlst.resolver import resolve_candidates
 from cgmlst_run import LocusInfo, SubseqResolutionResult, _resolve_subseq_hits
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import pytest
 
 
@@ -284,6 +286,164 @@ def test_c2_producer_does_not_lookup_or_assign_alleles(tmp_path: Path) -> None:
     assert resolved.candidate_evidence[0]["allele_id"] == ""
     assert candidate.decision_reason == "candidate_reconstructed"
     assert candidate.query_allele_id == "749"
+
+
+def test_c2_producer_is_pure_lossless_with_original_contig_and_no_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """First binding C2 slice: pure lossless CandidateCall producer.
+
+    Given a real overlay directory and a pseudogenome->original-contig interval
+    map, `_resolve_subseq_hits(..., compatibility_resolve=False)` must:
+      * emit an accepted allele-free CandidateCall (lossless, no allele decision),
+      * carry original-contig coordinates (not pseudogenome coordinates), and
+      * NOT invoke any canonical/overlay/global resolution machinery
+        (`load_overlay_fasta`, `overlay_lookup`, `get_global_allele_id`).
+
+    Resolution (global/canonical/overlay/paralog) is deferred to the C4 resolver.
+    """
+    resolution_calls: list[str] = []
+
+    def _record(name: str) -> Callable[..., str]:
+        def _spy(*_args: object, **_kwargs: object) -> str:
+            resolution_calls.append(name)
+            return ""
+
+        return _spy
+
+    def _record_overlay_load(*_args: object, **_kwargs: object) -> None:
+        resolution_calls.append("load_overlay_fasta")
+
+    monkeypatch.setattr(runner, "load_overlay_fasta", _record_overlay_load)
+    monkeypatch.setattr(runner, "overlay_lookup", _record("overlay_lookup"))
+    monkeypatch.setattr(runner, "get_global_allele_id", _record("get_global_allele_id"))
+
+    overlay_dir = tmp_path / "overlay"
+    overlay_dir.mkdir()
+
+    sequence = "CCCCCCCCCCCC"
+    md5_value = hashlib.md5(sequence.encode()).hexdigest()
+    subseq = tmp_path / "subseq.fasta"
+    subseq.write_text(">g1:23-34 query=LOC1__allele__7\nCCCCCCCCCCCC\n", encoding="ascii")
+    interval_map = {
+        "g1": (
+            runner.PseudogenomeInterval("g1", "contig_a", 1, 12, 1, 12),
+            runner.PseudogenomeInterval("g1", "contig_b", 23, 34, 1, 12),
+        )
+    }
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _FakeLookup(md5_value, "7")},
+        overlay_dir,
+        True,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        interval_map=interval_map,
+        compatibility_resolve=False,
+    )
+
+    # No canonical/overlay/global resolution may run in the pure producer path.
+    assert resolution_calls == []
+
+    # Lossless allele-free candidate emission.
+    assert resolved.found == {}
+    assert resolved.novel_candidates == []
+    assert resolved.pair_md5 == {}
+    assert len(resolved.typed_candidates) == 1
+    candidate = resolved.typed_candidates[0]
+    assert candidate.acceptance is Acceptance.ACCEPTED
+    assert candidate.decision_reason == "candidate_reconstructed"
+    assert resolved.candidate_evidence[0]["allele_id"] == ""
+
+    # Original-contig coordinates, not pseudogenome coordinates.
+    assert candidate.pseudogenome_start == 23
+    assert candidate.pseudogenome_end == 34
+    assert candidate.alignment.contig == "contig_b"
+    assert candidate.alignment.contig_start == 1
+    assert candidate.alignment.contig_end == 12
+
+
+def test_c2_producer_preserves_qc_failing_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """C2: pure producer emits QC-failing hits as rejected candidates.
+
+    The producer must preserve ALL reconstructed candidates regardless of QC
+    outcome. QC-failing candidates are emitted with ``decision_reason=
+    "candidate_reconstructed"`` and the QC data attached; the downstream
+    ``candidate_call_from_subseq_evidence`` bridge assigns ``Acceptance.REJECTED``
+    with ``FailureReason.QC_FAILED``. No evidence is silently dropped.
+    """
+    resolution_calls: list[str] = []
+
+    def _record(name: str) -> Callable[..., str]:
+        def _spy(*_args: object, **_kwargs: object) -> str:
+            resolution_calls.append(name)
+            return ""
+
+        return _spy
+
+    def _record_overlay_load(*_args: object, **_kwargs: object) -> None:
+        resolution_calls.append("load_overlay_fasta")
+
+    monkeypatch.setattr(runner, "load_overlay_fasta", _record_overlay_load)
+    monkeypatch.setattr(runner, "overlay_lookup", _record("overlay_lookup"))
+    monkeypatch.setattr(runner, "get_global_allele_id", _record("get_global_allele_id"))
+
+    overlay_dir = tmp_path / "overlay"
+    overlay_dir.mkdir()
+
+    # Sequence with ambiguous bases (N) — will fail qc_no_ambig.
+    sequence = "AATTNNGGCCAA"
+    md5_value = hashlib.md5(sequence.encode()).hexdigest()
+    subseq = tmp_path / "subseq.fasta"
+    subseq.write_text(f">g1:1-12 query=LOC1__allele__3\n{sequence}\n", encoding="ascii")
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _FakeLookup(md5_value, "3")},
+        overlay_dir,
+        True,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        compatibility_resolve=False,
+    )
+
+    # No resolution machinery should be called.
+    assert resolution_calls == []
+
+    # QC-failing candidate is preserved as evidence (not silently dropped).
+    assert len(resolved.candidate_evidence) == 1
+    assert len(resolved.typed_candidates) == 1
+
+    ev = resolved.candidate_evidence[0]
+    assert ev["qc_overall"] == "FAIL"
+    assert ev["qc_no_ambig"].startswith("FAIL")
+    assert ev["decision_reason"] == "candidate_reconstructed"
+    assert ev["allele_id"] == ""
+
+    candidate = resolved.typed_candidates[0]
+    assert candidate.acceptance is Acceptance.REJECTED
+    assert candidate.failure_reason is FailureReason.QC_FAILED
+    assert candidate.decision_reason == "candidate_reconstructed"
+    assert candidate.qc.overall is False
+    assert candidate.qc.no_ambig is False
+
+    # Legacy dicts must remain empty (no pair collapse).
+    assert resolved.found == {}
+    assert resolved.novel_candidates == []
+    assert resolved.pair_md5 == {}
 
 
 def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
@@ -806,3 +966,134 @@ def test_subseq_candidate_crossing_spacer_fails_closed_with_interval_map(tmp_pat
     assert candidate.selected is False
     assert candidate.alignment.contig == ""
     assert candidate.failure_reason is FailureReason.INVALID_COORDINATES
+
+
+def test_stage_pass2_producer_does_no_overlay_or_global_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """C2: stage_pass2 is a pure candidate producer.
+
+    Even when an overlay directory is supplied, the producer stage must not
+    materialize/lookup any overlay, canonical, or global allele store. All such
+    resolution is deferred to the C4 resolver / C5 store. This guards against
+    the legacy ``load_overlay_fasta(overlay_dir)`` side-effect at stage entry.
+    """
+    resolution_calls: list[str] = []
+
+    def _spy(name: str) -> Callable[..., str]:
+        def _inner(*_args: object, **_kwargs: object) -> str:
+            resolution_calls.append(name)
+            return ""
+
+        return _inner
+
+    def _spy_load(*_args: object, **_kwargs: object) -> None:
+        resolution_calls.append("load_overlay_fasta")
+
+    monkeypatch.setattr(runner, "load_overlay_fasta", _spy_load)
+    monkeypatch.setattr(runner, "overlay_lookup", _spy("overlay_lookup"))
+    monkeypatch.setattr(runner, "get_global_allele_id", _spy("get_global_allele_id"))
+
+    untyped = tmp_path / "untyped.tsv"
+    output = tmp_path / "results.tsv"
+    overlay_dir = tmp_path / "overlay"
+    overlay_dir.mkdir()
+    untyped.write_text("genome\tlocus\ng1\tLOC1\n", encoding="utf-8")
+    monkeypatch.setattr(
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, _one_round()),
+    )
+
+    def fake_resolve(*_args: object, **_kwargs: object) -> SubseqResolutionResult:
+        evidence = [_exact_candidate_evidence()]
+        result = SubseqResolutionResult({}, [], {}, evidence)
+        result.typed_candidates = tuple(candidate_call_from_subseq_evidence(ev) for ev in evidence)
+        return result
+
+    monkeypatch.setattr(runner, "_resolve_subseq_hits", fake_resolve)
+
+    typed_count = runner.stage_pass2(
+        untyped,
+        tmp_path / "index",
+        tmp_path / "alleles",
+        output,
+        overlay_dir=overlay_dir,
+    )
+
+    assert typed_count == 0
+    assert resolution_calls == []
+    assert len(tuple(tmp_path.glob("pass2_candidates.*.tsv.gz"))) == 1
+
+
+def test_stage_pass3_producer_does_no_overlay_or_global_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """C2: stage_pass3 full path is a pure candidate producer (no overlay/global)."""
+    resolution_calls: list[str] = []
+
+    def _spy(name: str) -> Callable[..., str]:
+        def _inner(*_args: object, **_kwargs: object) -> str:
+            resolution_calls.append(name)
+            return ""
+
+        return _inner
+
+    def _spy_load(*_args: object, **_kwargs: object) -> None:
+        resolution_calls.append("load_overlay_fasta")
+
+    monkeypatch.setattr(runner, "load_overlay_fasta", _spy_load)
+    monkeypatch.setattr(runner, "overlay_lookup", _spy("overlay_lookup"))
+    monkeypatch.setattr(runner, "get_global_allele_id", _spy("get_global_allele_id"))
+
+    results = tmp_path / "results.tsv"
+    untyped = tmp_path / "untyped.tsv"
+    overlay_dir = tmp_path / "overlay"
+    overlay_dir.mkdir()
+    row = dict.fromkeys(runner.RESULTS_HEADER, "")
+    row.update(
+        {
+            "genome": "g1",
+            "locus": "LOC1",
+            "status": "low_identity",
+            "length": "12",
+            "strand": "+",
+            "genome_start": "1",
+            "genome_end": "12",
+        },
+    )
+    with results.open("w", encoding="utf-8", newline="") as handle:
+        writer = runner.csv.DictWriter(handle, delimiter="\t", fieldnames=runner.RESULTS_HEADER)
+        writer.writeheader()
+        writer.writerow(row)
+    monkeypatch.setattr(
+        runner,
+        "run_multi_allele_search",
+        lambda *_args: _fake_search_result(tmp_path, _one_round()),
+    )
+
+    def fake_resolve(*_args: object, **_kwargs: object) -> SubseqResolutionResult:
+        evidence = [_exact_candidate_evidence()]
+        result = SubseqResolutionResult({}, [], {}, evidence)
+        result.typed_candidates = tuple(candidate_call_from_subseq_evidence(ev) for ev in evidence)
+        return result
+
+    monkeypatch.setattr(runner, "_resolve_subseq_hits", fake_resolve)
+
+    typed_count = runner.stage_pass3(
+        results,
+        tmp_path / "index",
+        tmp_path / "alleles",
+        results,
+        untyped,
+        tmp_path / "merged",
+        tmp_path / "search.tsv",
+        pass3_mode="full",
+        overlay_dir=overlay_dir,
+    )
+
+    assert typed_count == 0
+    assert resolution_calls == []
+    assert len(tuple(tmp_path.glob("pass3_candidates.*.tsv.gz"))) == 1

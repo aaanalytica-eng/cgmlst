@@ -109,7 +109,7 @@ Your next move: передать этот файл агенту-исполнит
   QA scenarios: happy - focused characterization proves resolver output is ignored by current BLASTN stage; failure - monkeypatch placeholder lookup and prove production guard fails closed. Evidence `.omo/evidence/task-C1-ultimate-cgmlst-continuation-agent-spec.txt`.
   Commit: N | recovery baseline; workspace has no Git.
 
-- [ ] C2. Finish original Todo 10: make pass2/pass3 exhaustive lossless candidate producers
+- [x] C2. Finish original Todo 10: make pass2/pass3 exhaustive lossless candidate producers
   What to do / Must NOT do: Keep deterministic farthest-first representatives and exhaustive chunking already present, but move runtime planning/search/parsing into the LexicMap engine layer. Remove pair dictionaries that overwrite hits. Every representative/exhaustive hit becomes a CandidateCall with real contig mapping, sequence, hashes, alignment and QC evidence. Combine all chunks before resolution. Persist all candidates to an immutable per-batch ledger even before Todo14 state orchestration. Replace direct pass2/pass3 result mutation with candidate emission behind compatibility adapters. No synthetic rows, coordinate clearing or direct allele decision.
   Parallelization: Scientific S1 | Blocked by: C1 | Blocks: C3,C4,C6,C10 | Can parallelize with: C3 adapter internals only.
   References: original Todo10; `cgmlst/engines/multi_allele.py`; `cgmlst/engines/lexicmap.py`; contig/alignment/QC modules; `cgmlst_run.py:649-1835`; multi-allele, ambiguity and untyped tests.
