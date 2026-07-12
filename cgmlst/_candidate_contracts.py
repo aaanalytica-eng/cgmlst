@@ -120,11 +120,20 @@ def _failure_reason(value: str) -> FailureReason:
         return FailureReason.UNKNOWN
     if value.startswith("parse_error:"):
         return FailureReason.UNKNOWN
-    if value == "exact_known":
+    if value in {"exact_known", "finder_hit"}:
+        # Accepted-hit decision reasons (compatibility adapter + pass1 finder)
+        # carry no failure: the candidate cleared mapping/QC and is ACCEPTED.
         return FailureReason.NONE
     try:
         return FailureReason(value)
-    except ValueError as exc:
+    except ValueError:
+        pass
+    # Producers emit rejection reasons as the uppercase FailureReason *name*
+    # (e.g. "REJECTED_CONTIG_BOUNDARY"); normalize known names to their enum
+    # value. Unknown strings still raise rather than being silently weakened.
+    try:
+        return FailureReason[value]
+    except KeyError as exc:
         raise ContractParseError(
             field="decision_reason",
             value=value,

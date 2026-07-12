@@ -49,6 +49,7 @@ import argparse
 import csv
 import hashlib
 import io
+import itertools
 import logging
 import os
 import random
@@ -75,11 +76,19 @@ from candidate_audit import CandidateAuditContext, write_result_rows_audit
 from candidate_sequences import write_result_rows_candidate_fasta
 from cgmlst.alleles import get_global_allele_id, load_overlay_fasta
 from cgmlst.alleles import register_novel_allele as portable_register_novel_allele
+from cgmlst.contigs import (
+    ContigId,
+    GenomeId,
+    StagedGenome,
+    StagedInterval,
+)
 from cgmlst.engines.lexicmap import (
     LexicMapMultiSearchRequest,
     LexicMapMultiSearchThresholds,
+    LexicMapPass1Context,
     candidate_call_from_subseq_evidence as _candidate_call_from_subseq_evidence,
     load_subseq_pair_stats as _load_subseq_pair_stats_engine,
+    produce_pass1_candidates,
     run_multi_allele_search,
 )
 from cgmlst.engines.multi_allele import (
@@ -5206,6 +5215,111 @@ def _type_chunk(
     return result_rows, novel_candidates, inline_rescued_count
 
 
+def _infer_spacer_length(intervals: tuple[PseudogenomeInterval, ...]) -> int:
+    """Recover the merge-stage N-spacer width from consecutive interval gaps."""
+    ordered = sorted(intervals, key=lambda iv: iv.pseudo_start)
+    for prev, nxt in itertools.pairwise(ordered):
+        gap = nxt.pseudo_start - prev.pseudo_end - 1
+        if gap > 0:
+            return gap
+    return 0
+
+
+def _staged_genomes_for_pass1(
+    merged_dir: Path,
+    genome_ids: set[str],
+) -> dict[str, StagedGenome]:
+    """Rebuild StagedGenome objects for pass1 candidate evidence.
+
+    Reuses the merge-stage pseudogenome files and the `contig_intervals.tsv`
+    sidecar so pseudogenome->contig mapping (and therefore reconstructed
+    sequences / digests) is genuine rather than fabricated. Genomes lacking a
+    persisted interval map are skipped (the producer would only be able to
+    emit empty-coordinate evidence for them).
+    """
+    interval_map = _load_contig_interval_map(merged_dir)
+    if not interval_map:
+        return {}
+    sequences = _load_genome_sequences_for(merged_dir, genome_ids or None)
+    staged: dict[str, StagedGenome] = {}
+    for genome, pseudogenome in sequences.items():
+        intervals = interval_map.get(genome, ())
+        if not intervals:
+            continue
+        staged_intervals = tuple(
+            StagedInterval(
+                genome_id=GenomeId(genome),
+                contig_id=ContigId(iv.contig),
+                pseudo_start=iv.pseudo_start,
+                pseudo_end=iv.pseudo_end,
+                contig_start=iv.contig_start,
+                contig_end=iv.contig_end,
+            )
+            for iv in intervals
+        )
+        staged[genome] = StagedGenome(
+            genome_id=GenomeId(genome),
+            pseudogenome=pseudogenome,
+            input_sha256=hashlib.sha256(pseudogenome.encode("ascii")).hexdigest(),
+            spacer_length=_infer_spacer_length(intervals),
+            intervals=staged_intervals,
+        )
+    return staged
+
+
+def _emit_pass1_candidate_ledger(  # noqa: PLR0913 - explicit stage inputs, no shared config object yet
+    search_out: Path,
+    merged_dir: Path,
+    output_dir: Path,
+    genome_ids: set[str],
+    schema: SchemaIdentity,
+    batch: BatchIdentity,
+) -> None:
+    """C4/O1 slice-1 (shadow): write an immutable pass1 candidate ledger.
+
+    Non-authoritative evidence only: this runs the existing pass1 producer
+    over the same search TSV that legacy typing consumed and persists one
+    candidate per HSP to `pass1_candidates.<digest>.tsv.gz`. It does NOT
+    influence results.tsv, novel registration, untyped selection, or any
+    downstream decision - the future centralized resolver will consume it.
+    Any failure is swallowed so the shadow producer can never break typing.
+    """
+    try:
+        staged = _staged_genomes_for_pass1(merged_dir, genome_ids)
+        if not staged:
+            logger.info("  Pass1 candidate ledger skipped (no staged interval map)")
+            return
+        context = LexicMapPass1Context(
+            run_id=batch.run_id,
+            batch_id=batch.batch_id,
+            batch_ordinal=batch.ordinal,
+            schema=schema,
+            staged_genomes=staged,
+        )
+        produced = produce_pass1_candidates(search_out, context)
+        if not produced.candidates:
+            logger.info("  Pass1 candidate ledger: no candidates emitted")
+            return
+        ledger = write_multi_allele_candidate_ledger(
+            produced.candidates,
+            MultiAlleleCandidateLedgerTarget(
+                directory=output_dir,
+                stem="pass1_candidates",
+            ),
+        )
+        logger.info(
+            "  Pass1 candidate ledger: %s (%d candidates; %d rejected, %d malformed)",
+            ledger.path.name,
+            ledger.candidate_count,
+            produced.stats.rejected_rows,
+            produced.stats.malformed_rows,
+        )
+    except Exception:  # noqa: BLE001 - shadow ledger must never break legacy typing
+        logger.warning(
+            "  Pass1 candidate ledger emission failed (shadow, non-fatal)", exc_info=True
+        )
+
+
 def stage_type(
     search_out: Path,
     merged_dir: Path,
@@ -5228,6 +5342,8 @@ def stage_type(
     paralog_include_invalid: bool = False,
     inline_rescue_min_pident: float = INLINE_RESCUE_MIN_PIDENT,
     inline_rescue_min_qcov: float = INLINE_RESCUE_MIN_QCOV,
+    schema: SchemaIdentity | None = None,
+    batch: BatchIdentity | None = None,
 ) -> None:
     """Type all search hits -> results.tsv (review #7: parallel + streaming).
 
@@ -5242,6 +5358,16 @@ def stage_type(
     allele_id/status into the result rows.
     """
     logger.info("=== Stage 4: type alleles ===")
+
+    # C4/O1 slice-1: compat batch identity for the shadow pass1 candidate
+    # ledger (mirrors stage_pass2/stage_pass3 defaults when the CLI does not
+    # thread genuine identity through). Never affects legacy typing.
+    pass1_schema = schema or SchemaIdentity(
+        schema_fingerprint=SequenceDigest("c2-compat"), schema_code="c2"
+    )
+    pass1_batch = batch or BatchIdentity(
+        run_id=RunId("c2-compat"), batch_id=BatchId("batch_0"), ordinal=0
+    )
 
     # C5 wiring: load any existing overlay novels into portable stores so
     # get_global_allele_id can resolve previously registered novels during typing.
@@ -5481,6 +5607,17 @@ def stage_type(
     # or a poor assembly. Warn (do NOT fail) so the user can review.
     _warn_low_typing_per_genome(output, min_genome_typing_pct=min_genome_typing)
 
+    # C4/O1 slice-1: shadow, non-authoritative pass1 candidate ledger. Emitted
+    # last so it demonstrably cannot influence any legacy result/untyped output.
+    _emit_pass1_candidate_ledger(
+        search_out=search_out,
+        merged_dir=merged_dir,
+        output_dir=output.parent,
+        genome_ids=genome_ids_set,
+        schema=pass1_schema,
+        batch=pass1_batch,
+    )
+
 
 def _warn_low_typing_per_genome(results_path: Path, min_genome_typing_pct: float = 70.0) -> None:
     """Review #17: warn about genomes with typing% below threshold.
@@ -5714,6 +5851,10 @@ def run_batch_pipeline(
             paralog_include_invalid=args.paralog_include_invalid,
             inline_rescue_min_pident=args.inline_rescue_min_pident,
             inline_rescue_min_qcov=args.inline_rescue_min_qcov,
+            schema=SchemaIdentity(schema_fingerprint=SequenceDigest(run_id), schema_code="c2"),
+            batch=BatchIdentity(
+                run_id=RunId(run_id), batch_id=BatchId(f"batch_{batch_idx}"), ordinal=batch_idx
+            ),
         )
     if stage in ("all", "pass2") or args.stage == "pass2":
         if not untyped.is_file():

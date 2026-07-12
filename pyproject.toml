@@ -81,6 +81,9 @@ unfixable = []
 
 [tool.ruff.lint.per-file-ignores]
 "tests/test_c2_multi_allele_candidates_v2.py" = ["D100", "D103", "FBT003", "INP001", "PLR2004", "S101", "S324", "TC003"]
+# S101 only: bare `assert` is the idiomatic pytest assertion mechanism; all
+# other lint rules stay enforced so real issues in this test are not hidden.
+"tests/test_c4_pass1_candidate_ledger_stage_v2.py" = ["S101"]
 "cgmlst/contracts.py" = ["SIM905"]
 "tests/test_alleles_guard_v2.py" = ["D100", "D103", "INP001", "S101"]
 "tests/test_blastn_stage_resolver_ignore_v2.py" = ["D100", "D103", "INP001", "PLR0913", "S101", "SLF001"]
