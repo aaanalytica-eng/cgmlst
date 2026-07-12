@@ -163,6 +163,44 @@ def test_rare_final_exhaustive_chunk_candidate_is_preserved_in_ledger(
     assert ledger.sha256
 
 
+def test_c2_producer_does_not_lookup_or_assign_alleles(tmp_path: Path) -> None:
+    class _LookupMustNotRun:
+        def get(self, _key: str, _default: str = "") -> str:
+            message = "finder performed allele lookup"
+            raise AssertionError(message)
+
+    sequence = "AAAAAAAAAAAA"
+    subseq = tmp_path / "producer_only.fasta"
+    subseq.write_text(
+        f">g1:5-16 query=LOC1__allele__749\n{sequence}\n",
+        encoding="utf-8",
+    )
+
+    resolved = _resolve_subseq_hits(
+        subseq,
+        {("g1", "LOC1")},
+        {"LOC1": _LookupMustNotRun()},
+        None,
+        True,
+        {"LOC1": _fragment_locus_info(len(sequence))},
+        {},
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+        input_sha256_by_genome={"g1": SequenceDigest("a" * 64)},
+        compatibility_resolve=False,
+    )
+
+    assert resolved.found == {}
+    assert resolved.novel_candidates == []
+    assert resolved.pair_md5 == {}
+    assert len(resolved.typed_candidates) == 1
+    candidate = resolved.typed_candidates[0]
+    assert candidate.acceptance is Acceptance.ACCEPTED
+    assert resolved.candidate_evidence[0]["allele_id"] == ""
+    assert candidate.decision_reason == "candidate_reconstructed"
+    assert candidate.query_allele_id == "749"
+
+
 def test_two_exact_rescue_hits_remain_candidates_for_paralog_resolution(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

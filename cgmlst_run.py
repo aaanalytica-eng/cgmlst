@@ -577,6 +577,7 @@ def _resolve_subseq_hits(
     batch: BatchIdentity | None = None,
     input_sha256_by_genome: dict[str, SequenceDigest] | None = None,
     interval_map: dict[str, tuple[PseudogenomeInterval, ...]] | None = None,
+    compatibility_resolve: bool = True,
 ) -> SubseqResolutionResult:
     """Parse an extracted_*.fasta and resolve each record to an allele id.
 
@@ -638,6 +639,7 @@ def _resolve_subseq_hits(
                         candidate_evidence,
                         input_sha256_by_genome or {},
                         interval_map or {},
+                        compatibility_resolve,
                     )
                 header = line[1:]
                 seq_lines = []
@@ -665,6 +667,7 @@ def _resolve_subseq_hits(
                 candidate_evidence,
                 input_sha256_by_genome or {},
                 interval_map or {},
+                compatibility_resolve,
             )
 
     schema = schema or SchemaIdentity(
@@ -696,6 +699,7 @@ def _resolve_one_subseq_record(
     candidate_evidence: list[SubseqCandidateEvidence],
     input_sha256_by_genome: dict[str, SequenceDigest],
     interval_map: dict[str, tuple[PseudogenomeInterval, ...]],
+    compatibility_resolve: bool,
 ) -> None:
     """Resolve one subseq FASTA record, mutating the caller's accumulators.
 
@@ -777,6 +781,28 @@ def _resolve_one_subseq_record(
                 md5_val=md5_val,
                 qc=qc,
                 decision_reason="rejected_contig_boundary",
+                input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
+            )
+        )
+        return
+    if not compatibility_resolve:
+        candidate_evidence.append(
+            _subseq_candidate_evidence(
+                genome=genome,
+                locus=locus,
+                allele_id="",
+                query_id=query_id,
+                raw_subject=raw_subject,
+                interval_start=interval_start,
+                interval_end=interval_end,
+                contig=contig_name,
+                contig_start=contig_start,
+                contig_end=contig_end,
+                strand=strand,
+                seq=seq,
+                md5_val=md5_val,
+                qc=qc,
+                decision_reason="candidate_reconstructed",
                 input_sha256=input_sha256_by_genome.get(genome, SequenceDigest("")),
             )
         )
@@ -1466,6 +1492,7 @@ def stage_pass2(
                 batch=batch,
                 input_sha256_by_genome=input_sha256_by_genome or {},
                 interval_map=_load_contig_interval_map(merged_dir),
+                compatibility_resolve=False,
             )
             # C2: candidate emission is source; found used only as fallback for v1 compat count.
             # All hits (rep+chunks) become CandidateCall regardless; ledger receives full before any row.
@@ -1604,9 +1631,6 @@ def stage_pass3(
     )
 
     pass3_interval_map = _load_contig_interval_map(merged_dir)
-    found_fast: dict[tuple[str, str], str] = {}
-    pair_md5_fast: dict[tuple[str, str], str] = {}
-    novel_candidates_fast: list[dict] = []
     fast_evidence_list: list[SubseqCandidateEvidence] = []
     pass3_candidate_rounds: list[tuple[CandidateCall, ...]] = []
 
@@ -1694,80 +1718,21 @@ def stage_pass3(
 
                     if rescue_result:
                         rebuilt, md5_f, qc_dict = rescue_result
-                        md5_r = md5_seq(rc(rebuilt))
-                        allele_id = ""
-                        if lmdb_lk:
-                            allele_id = lmdb_lk.get(md5_f, "") or lmdb_lk.get(md5_r, "")
-                        if not allele_id and overlay_dir:
-                            allele_id = overlay_lookup(overlay_dir, loc, md5_f) or overlay_lookup(
-                                overlay_dir, loc, md5_r
-                            )
-
-                        if allele_id:
-                            found_fast[pair] = allele_id
-                            # synthesize SubseqCandidateEvidence-like for fast-path bridge (smallest to apply evidence-driven to fast accepted)
-                            fstart = min(sstart, send)
-                            fend = max(sstart, send)
-                            fcontig, fcstart, fcend = _contig_fields_for_pseudogenome_hit(
-                                pass3_interval_map, gid, fstart, fend
-                            )
-                            fstrand = sstr or ("+" if sstart <= send else "-")
-                            fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
-                            fev: SubseqCandidateEvidence = {
-                                "genome": gid,
-                                "locus": loc,
-                                "allele_id": allele_id,
-                                "query_id": "",
-                                "raw_subject": f"{gid}:{fstart}-{fend}",
-                                "pseudogenome_start": str(fstart),
-                                "pseudogenome_end": str(fend),
-                                "contig": fcontig,
-                                "contig_start": str(fcstart),
-                                "contig_end": str(fcend),
-                                "strand": fstrand,
-                                "alignment_cigar": f"{len(rebuilt)}M",
-                                "alignment_score": str(len(rebuilt)),
-                                "sequence_md5": md5_f,
-                                "sequence_sha256": fsha,
-                                "input_sha256": str(
-                                    (input_sha256_by_genome or {}).get(gid, SequenceDigest(""))
-                                ),
-                                "qc_overall": qc_dict.get("qc_overall", "PASS"),
-                                "qc_query_covered": qc_dict.get("qc_query_covered", "PASS"),
-                                "qc_len_ok": qc_dict.get("qc_len_ok", "PASS"),
-                                "qc_no_ambig": qc_dict.get("qc_no_ambig", "PASS"),
-                                "qc_in_frame": qc_dict.get("qc_in_frame", "PASS"),
-                                "qc_start_codon": qc_dict.get("qc_start_codon", "PASS"),
-                                "qc_stop_codon": qc_dict.get("qc_stop_codon", "PASS"),
-                                "qc_no_internal_stop": qc_dict.get("qc_no_internal_stop", "PASS"),
-                                "decision_reason": "exact_known",
-                            }
-                            fast_evidence_list.append(fev)
-                            break
-                        if register_novel and qc_dict["qc_overall"] == "PASS":
-                            cand = {
-                                "locus": loc,
-                                "seq": rebuilt,
-                                "md5": md5_f,
-                                "genome": gid,
-                                "pident": pident,
-                                "qcov": qcov,
-                            }
-                            novel_candidates_fast.append(cand)
-                            pair_md5_fast[pair] = md5_f
-                            # synth ev for fast novel/registered too
-                            fstart = min(sstart, send)
-                            fend = max(sstart, send)
-                            fcontig, fcstart, fcend = _contig_fields_for_pseudogenome_hit(
-                                pass3_interval_map, gid, fstart, fend
-                            )
-                            fstrand = sstr or ("+" if sstart <= send else "-")
-                            fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
-                            fev: SubseqCandidateEvidence = {
+                        # C2: fast rescue is evidence production only. Exact lookup,
+                        # allele assignment, and novel registration belong downstream.
+                        fstart = min(sstart, send)
+                        fend = max(sstart, send)
+                        fcontig, fcstart, fcend = _contig_fields_for_pseudogenome_hit(
+                            pass3_interval_map, gid, fstart, fend
+                        )
+                        fstrand = sstr or ("+" if sstart <= send else "-")
+                        fsha = hashlib.sha256(rebuilt.encode("ascii")).hexdigest()
+                        fast_evidence_list.append(
+                            {
                                 "genome": gid,
                                 "locus": loc,
                                 "allele_id": "",
-                                "query_id": "",
+                                "query_id": row.get("query", ""),
                                 "raw_subject": f"{gid}:{fstart}-{fend}",
                                 "pseudogenome_start": str(fstart),
                                 "pseudogenome_end": str(fend),
@@ -1780,25 +1745,33 @@ def stage_pass3(
                                 "sequence_md5": md5_f,
                                 "sequence_sha256": fsha,
                                 "input_sha256": str(
-                                    (input_sha256_by_genome or {}).get(gid, SequenceDigest(""))
+                                    (input_sha256_by_genome or {}).get(
+                                        gid, SequenceDigest("")
+                                    )
                                 ),
-                                "qc_overall": qc_dict.get("qc_overall", "PASS"),
-                                "qc_query_covered": qc_dict.get("qc_query_covered", "PASS"),
-                                "qc_len_ok": qc_dict.get("qc_len_ok", "PASS"),
-                                "qc_no_ambig": qc_dict.get("qc_no_ambig", "PASS"),
-                                "qc_in_frame": qc_dict.get("qc_in_frame", "PASS"),
-                                "qc_start_codon": qc_dict.get("qc_start_codon", "PASS"),
-                                "qc_stop_codon": qc_dict.get("qc_stop_codon", "PASS"),
-                                "qc_no_internal_stop": qc_dict.get("qc_no_internal_stop", "PASS"),
-                                "decision_reason": "novel_candidate",
+                                "qc_overall": qc_dict.get("qc_overall", "FAIL"),
+                                "qc_query_covered": qc_dict.get(
+                                    "qc_query_covered", "FAIL"
+                                ),
+                                "qc_len_ok": qc_dict.get("qc_len_ok", "FAIL"),
+                                "qc_no_ambig": qc_dict.get("qc_no_ambig", "FAIL"),
+                                "qc_in_frame": qc_dict.get("qc_in_frame", "FAIL"),
+                                "qc_start_codon": qc_dict.get(
+                                    "qc_start_codon", "FAIL"
+                                ),
+                                "qc_stop_codon": qc_dict.get("qc_stop_codon", "FAIL"),
+                                "qc_no_internal_stop": qc_dict.get(
+                                    "qc_no_internal_stop", "FAIL"
+                                ),
+                                "decision_reason": "candidate_reconstructed",
                             }
-                            fast_evidence_list.append(fev)
-                            break
+                        )
 
                 if lmdb_lk:
                     lmdb_lk.close()
 
-    unrescued_pairs = low_id_pairs - set(found_fast.keys()) - set(pair_md5_fast.keys())
+    # Finder evidence never resolves a pair; full search remains eligible for all pairs.
+    unrescued_pairs = set(low_id_pairs)
 
     if run_fast and not run_full and unrescued_pairs:
         run_full = pass3_mode == "auto"
@@ -1921,6 +1894,7 @@ def stage_pass3(
                     batch=batch,
                     input_sha256_by_genome=input_sha256_by_genome or {},
                     interval_map=_load_contig_interval_map(merged_dir),
+                    compatibility_resolve=False,
                 )
                 # C2: candidates sole source; legacy found only fallback
                 typed = resolution.found
@@ -1950,14 +1924,10 @@ def stage_pass3(
                 if lk:
                     lk.close()
 
-    found = {**found_fast, **found_full}
-    pair_md5 = {**pair_md5_fast, **pair_md5_full}
-    novel_candidates = novel_candidates_fast + novel_candidates_full
-
     logger.info(
-        "  Fast-path rescued: %d, Full-path rescued: %d",
-        len(found_fast) + len(pair_md5_fast),
-        len(found_full) + len(pair_md5_full),
+        "  Candidate evidence produced: fast=%d, full=%d",
+        len(fast_evidence_list),
+        sum(len(round_calls) for round_calls in pass3_candidate_rounds),
     )
 
     pass3_candidate_calls = combine_multi_allele_candidate_rounds(

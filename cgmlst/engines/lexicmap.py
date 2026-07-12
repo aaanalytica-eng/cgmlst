@@ -329,7 +329,11 @@ def candidate_call_from_subseq_evidence(
         and score > 0
         and _is_sha256_hex(sequence_sha256)
     )
-    has_call_evidence = bool(ev.get("allele_id") or ev.get("decision_reason") == "novel_candidate")
+    has_call_evidence = ev.get("decision_reason") in {
+        "candidate_reconstructed",
+        "exact_known",  # compatibility adapter only
+        "novel_candidate",  # compatibility adapter only
+    }
     has_consistent_qc = _qc_fields_are_consistent(ev)
     is_accepted = has_identity and has_alignment and has_consistent_qc and has_call_evidence
     failure = FailureReason.NONE if is_accepted else FailureReason.INVALID_COORDINATES
