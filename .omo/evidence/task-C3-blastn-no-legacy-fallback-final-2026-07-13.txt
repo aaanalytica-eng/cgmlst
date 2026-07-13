@@ -1,0 +1,42 @@
+Task: C3/O1.3 narrow slice - remove BLASTN stage legacy decision fallback.
+Date: 2026-07-13
+
+Scope:
+- `stage_blastn_fallback` no longer calls `_type_one_hit` or registers novel alleles as a
+  separate BLASTN-stage decision path after BLASTN candidates are emitted.
+- BLASTN candidate rows are still emitted to the ledger.
+- Only `resolve_candidates`/`FinalCall` output can update the result row for BLASTN-emitted
+  pairs.
+- If resolver returns no accepted update, the existing row is left unchanged and typed count is 0.
+- Removed now-unused `_blastn_paralog_row`, which was part of the old BLASTN stage mutation path.
+
+RED proof:
+- Command recorded in `task-C3-blastn-no-legacy-fallback-red-2026-07-13.txt`.
+- New `resolver-omits-update` case failed before the production change:
+  `assert 1 == 0`, proving the stage still used legacy `_type_one_hit`.
+
+GREEN proof:
+- `UV_PROJECT_ENVIRONMENT=.venv .\.venv\Scripts\python.exe -m pytest -q tests/test_blastn_stage_resolver_ignore_v2.py tests/test_blastn_fallback.py`
+  Result: 7 passed in 1.79s.
+- `UV_PROJECT_ENVIRONMENT=.venv .\.venv\Scripts\python.exe -m pytest -q -m "not e2e and not benchmark and not tool_required"`
+  Result: 161 passed, 2 deselected in 4.27s.
+- `UV_PROJECT_ENVIRONMENT=.venv .\.venv\Scripts\ruff.exe check cgmlst tests/test_blastn_stage_resolver_ignore_v2.py tests/test_blastn_fallback.py`
+  Result: All checks passed.
+- `UV_PROJECT_ENVIRONMENT=.venv .\.venv\Scripts\basedpyright.exe cgmlst`
+  Result: 0 errors, 0 warnings, 0 notes.
+- `.\.venv\Scripts\python.exe -m py_compile cgmlst_run.py blastn_fallback.py`
+  Result: exit code 0.
+
+Manual QA:
+- Ran an import-level driver through `cgmlst_run.stage_blastn_fallback` with two real runtime
+  scenarios:
+  1. resolver emits a known `FinalCall` for the BLASTN candidate: result row gets
+     `allele_id=resolver_manual_1`, note `blastn_fallback_resolved`, typed count 1.
+  2. resolver returns no `FinalCall`: original `low_identity` row remains unchanged, typed count 0.
+- The driver patched `_type_one_hit` to raise if called. It was called 0 times in both scenarios.
+- Driver output:
+  `manual QA ok: resolver update applied; empty resolver output leaves original row; legacy _type_one_hit calls=0/0`.
+
+Caveat:
+- This is a narrow C3/O1.3 slice, not full C3 closure and not full O1.1 resolver centralization.
+  Pass2/pass3 and the broader single-call resolver orchestration remain open per the handoff plan.

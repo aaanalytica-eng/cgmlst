@@ -4,6 +4,7 @@ import csv
 from typing import TYPE_CHECKING
 
 import cgmlst_run
+import pytest
 from blastn_fallback import BlastnHit, BlastnOptions
 from cgmlst.models import (
     CandidateCall,
@@ -24,8 +25,7 @@ if TYPE_CHECKING:
     import logging
     from pathlib import Path
 
-    import pytest
-
+EXPECTED_ZERO = 0
 EXPECTED_ONE = 1
 
 
@@ -130,12 +130,40 @@ def _legacy_row() -> list[str]:
     return [row[key] for key in cgmlst_run.RESULTS_HEADER]
 
 
-def test_blastn_stage_uses_resolver_updates_for_blastn_adapter_pairs(
+@pytest.mark.parametrize(
+    ("resolver_output", "expected_typed", "expected_allele_id", "expected_status", "expected_note"),
+    [
+        pytest.param(
+            (_resolver_final(),),
+            EXPECTED_ONE,
+            "resolver_only_99",
+            "known",
+            "blastn_fallback_resolved",
+            id="resolver-emits-update",
+        ),
+        pytest.param(
+            (),
+            EXPECTED_ZERO,
+            "",
+            "low_identity",
+            "",
+            id="resolver-omits-update",
+        ),
+    ],
+)
+def test_blastn_stage_uses_only_resolver_updates_for_blastn_adapter_pairs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    resolver_output: tuple[FinalCall, ...],
+    expected_typed: int,
+    expected_allele_id: str,
+    expected_status: str,
+    expected_note: str,
 ) -> None:
+    # Given an unresolved pair that emits a BLASTN candidate.
     pair = ("g1", "LOC1")
     resolver_seen: list[list[CandidateCall]] = []
+    legacy_call_count = EXPECTED_ZERO
 
     results = tmp_path / "results.tsv"
     untyped = tmp_path / "untyped.tsv"
@@ -174,7 +202,7 @@ def test_blastn_stage_uses_resolver_updates_for_blastn_adapter_pairs(
 
     def fake_resolve(calls: list[CandidateCall]) -> list[FinalCall]:
         resolver_seen.append(calls)
-        return [_resolver_final()]
+        return list(resolver_output)
 
     def fake_type_one_hit(
         row: cgmlst_run.HitRow,
@@ -185,7 +213,9 @@ def test_blastn_stage_uses_resolver_updates_for_blastn_adapter_pairs(
         min_identity: float,
         alleles_path: Path,
     ) -> tuple[list[str], dict[str, str] | None]:
+        nonlocal legacy_call_count
         _ = (row, gseq, locus_info_entry, lmdb_lookup, overlay_dir, min_identity, alleles_path)
+        legacy_call_count += 1
         return _legacy_row(), None
 
     def fake_load_genomes(merged_path: Path, genomes: set[str]) -> dict[str, str]:
@@ -218,6 +248,7 @@ def test_blastn_stage_uses_resolver_updates_for_blastn_adapter_pairs(
     monkeypatch.setattr(cgmlst_run, "load_allele_lmdb", fake_load_lmdb)
     monkeypatch.setattr(cgmlst_run, "_type_one_hit", fake_type_one_hit)
 
+    # When the BLASTN stage resolves the emitted candidate calls.
     typed = cgmlst_run.stage_blastn_fallback(
         results,
         untyped,
@@ -236,12 +267,12 @@ def test_blastn_stage_uses_resolver_updates_for_blastn_adapter_pairs(
         novel_warn_identity=99.0,
     )
 
+    # Then only a resolver-emitted FinalCall may update the result row.
     result = _read_result(results)
-    assert typed == EXPECTED_ONE
+    assert typed == expected_typed
     assert len(resolver_seen) == EXPECTED_ONE
-    # C3: resolver output now drives the update row for adapter-emitted blastn pairs (FinalCall
-    # pre-populated into blastn_updates_from_resolved; legacy _type skipped for those pairs).
-    # All candidates reach ledger before resolve. No first-usable choice in stage.
-    # (Full novel/allele centralization remains for C5; non-emitted pairs keep narrow fallback.)
-    assert result["allele_id"] == "resolver_only_99"
-    assert (result.get("note") or "") == "blastn_fallback_resolved"
+    assert len(resolver_seen[0]) == EXPECTED_ONE
+    assert legacy_call_count == EXPECTED_ZERO
+    assert result["allele_id"] == expected_allele_id
+    assert result["status"] == expected_status
+    assert (result.get("note") or "") == expected_note

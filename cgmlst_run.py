@@ -2370,36 +2370,6 @@ def _missing_reference_pairs(
     }
 
 
-def _blastn_paralog_row(pair: tuple[str, str], hits: list[BlastnHit]) -> dict:
-    genome, locus = pair
-    best = hits[0]
-    return _row_list_to_dict(
-        [
-            genome,
-            locus,
-            "",
-            "paralog",
-            "",
-            f"{best.pident:.3f}",
-            f"{best.qcov:.3f}",
-            "",
-            best.strand,
-            str(best.sstart),
-            str(best.send),
-            "",
-            "FAIL",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            f"blastn_multihit:{len(hits)}",
-        ]
-    )
-
-
 def _read_result_dicts(results: Path) -> tuple[list[dict], list[str]]:
     if not results.is_file():
         return [], RESULTS_HEADER
@@ -2521,114 +2491,28 @@ def stage_blastn_fallback(
         }
         blastn_updates_from_resolved[key] = rowd
 
+    updates = {
+        pair: blastn_updates_from_resolved[pair]
+        for pair in sorted(hits_by_pair)
+        if pair in blastn_updates_from_resolved
+    }
+    if not updates:
+        logger.info("  BLASTN fallback produced no accepted updates")
+        return 0
+
     rows, fieldnames = _read_result_dicts(results)
     row_index = {(row.get("genome", ""), row.get("locus", "")): idx for idx, row in enumerate(rows)}
-    locus_infos = {
-        locus: load_locus_info(alleles_dir, locus, novel_trust_catalog_qc=novel_trust_catalog_qc)
-        for locus in loci
-    }
-    lmdb_cache: dict[str, LmdbLookup | None] = {
-        locus: load_allele_lmdb(alleles_dir, locus) for locus in loci
-    }
-    updates: dict[tuple[str, str], dict] = {}
-    novel_candidates: list[dict] = []
-    pair_md5: dict[tuple[str, str], str] = {}
-    try:
-        paralog_pairs = {
-            (str(fc.genome.genome), str(fc.locus))
-            for fc in blastn_resolved
-            if str(getattr(fc.status, "value", fc.status)).lower() == "paralog"
-        }
-        for pair, hits in sorted(hits_by_pair.items()):
-            if pair in paralog_pairs:
-                if pair in blastn_updates_from_resolved:
-                    updates[pair] = blastn_updates_from_resolved[pair]
-                else:
-                    th = [h for h in hits if h.pident >= min_identity and h.qcov >= 90.0] or hits
-                    updates[pair] = _blastn_paralog_row(pair, th)
-                continue
-            # C3: prefer resolver-driven update (from FinalCall) for all adapter-emitted blastn pairs.
-            # This removes direct legacy _type_one_hit decision for blastn candidate paths (adapter
-            # + ledger + resolver as source of truth). Fallback retained only for transition/edge pairs.
-            if pair in blastn_updates_from_resolved:
-                updates[pair] = blastn_updates_from_resolved[pair]
-                continue
-            # non-paralog legacy fallback (only when no calls from adapter/resolver)
-            sorted_hits = sorted(hits, key=lambda h: (-h.bitscore, -h.pident, -h.qcov))
-            for hit in sorted_hits:
-                genome, locus = pair
-                row_list, cand = _type_one_hit(
-                    hit.to_hit_row(),
-                    genomes.get(genome),
-                    locus_infos[locus],
-                    lmdb_cache.get(locus),
-                    overlay_dir,
-                    min_identity,
-                    alleles_dir,
-                )
-                row = _row_list_to_dict(row_list)
-                if row.get("status") not in {"known", "novel_candidate"}:
-                    continue
-                note = row.get("note", "")
-                row["note"] = "blastn_fallback" if not note else f"{note};blastn_fallback"
-                updates[pair] = row
-                if cand is not None:
-                    novel_candidates.append(cand)
-                    pair_md5[pair] = cand["md5"]
-                # no break: scanned all; for single expect at most one good (paralog already branched)
-
-        registered: dict[tuple[str, str], str] = {}
-        novel_cache: dict = {}
-        if register_novel and novel_candidates:
-            for cand in sorted(novel_candidates, key=lambda c: (c["locus"], c["md5"], c["genome"])):
-                nkey = (cand["locus"], cand["md5"])
-                if nkey in registered:
-                    continue
-                new_aid, _warn = register_novel_allele(
-                    alleles_dir,
-                    cand["locus"],
-                    cand["seq"],
-                    cand["md5"],
-                    cand["genome"],
-                    cand["pident"],
-                    cand["qcov"],
-                    novel_registry=novel_registry,
-                    _cache=novel_cache,
-                    overlay_dir=overlay_dir,
-                    min_divergence_warn=novel_warn_identity,
-                    write_lmdb=novel_lmdb,
-                )
-                if new_aid:
-                    registered[nkey] = str(new_aid)
-            for pair, md5v in pair_md5.items():
-                row = updates.get(pair)
-                if row is None:
-                    continue
-                allele_id = registered.get((pair[1], md5v), "")
-                if allele_id:
-                    row["allele_id"] = allele_id
-                    row["status"] = "registered"
-                    row["note"] = "blastn_fallback_registered"
-
-        if not updates:
-            logger.info("  BLASTN fallback produced no accepted updates")
-            return 0
-        for pair, row in updates.items():
-            idx = row_index.get(pair)
-            if idx is None:
-                rows.append(row)
-            else:
-                rows[idx] = row
-        _write_result_dicts(results, rows, fieldnames)
-        _rebuild_untyped(untyped, rows)
-        typed = sum(1 for row in updates.values() if row.get("status") in {"known", "registered"})
-        logger.info("  BLASTN fallback updates: %d, accepted typed: %d", len(updates), typed)
-        return typed
-    finally:
-        for lookup in lmdb_cache.values():
-            if lookup is not None:
-                lookup.close()
-        clear_worker_overlay_cache()
+    for pair, row in updates.items():
+        idx = row_index.get(pair)
+        if idx is None:
+            rows.append(row)
+        else:
+            rows[idx] = row
+    _write_result_dicts(results, rows, fieldnames)
+    _rebuild_untyped(untyped, rows)
+    typed = sum(1 for row in updates.values() if row.get("status") in {"known", "registered"})
+    logger.info("  BLASTN fallback updates: %d, accepted typed: %d", len(updates), typed)
+    return typed
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
