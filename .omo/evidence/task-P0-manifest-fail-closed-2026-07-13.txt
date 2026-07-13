@@ -1,0 +1,36 @@
+P0 manifest fail-closed guard slice evidence
+Date: 2026-07-13
+Repository: C:\Users\dmist\cgmlst_chatgpt
+Scope: cgmlst_run.stage_manifest only; no plan checkbox edits.
+
+Attempt directory lookup
+Command: node C:\Users\dmist\.codex\plugins\cache\sisyphuslabs\omo\4.17.0\components\ulw-loop\dist\cli.js status --json
+Exit: 1
+Observed: ULW_LOOP_PLAN_MISSING; no currentAttemptDir was returned, so this evidence is recorded under .omo/evidence/.
+
+RED phase, before production change
+Invocation: $env:UV_PROJECT_ENVIRONMENT='.venv'; & .\.venv\Scripts\python.exe -m pytest -q tests/test_manifest_fail_closed.py
+Exit: 1
+Observed output:
+FFFFF                                                                    [100%]
+================================== FAILURES ===================================
+_________ test_stage_manifest_rejects_final_validation_without_report _________
+E       Failed: DID NOT RAISE <class 'cgmlst_run.CgmlstError'>
+tests\test_manifest_fail_closed.py:64: Failed
+___________ test_stage_manifest_rejects_conflicting_resource_schema ___________
+E       Failed: DID NOT RAISE <class 'cgmlst_run.CgmlstError'>
+tests\test_manifest_fail_closed.py:81: Failed
+___________ test_stage_manifest_includes_discovered_schema_identity ___________
+E       KeyError: 'schema_identity'
+tests\test_manifest_fail_closed.py:95: KeyError
+________________ test_stage_manifest_hashes_validation_report _________________
+E       KeyError: 'validation'
+tests\test_manifest_fail_closed.py:107: KeyError
+___________ test_stage_manifest_rejects_malformed_resource_manifest __________
+E       Failed: DID NOT RAISE <class 'cgmlst_run.CgmlstError'>
+tests\test_manifest_fail_closed.py:115: Failed
+=========================== short test summary info ============================
+5 failed in 1.07s
+
+Interpretation: the red tests fail at the existing unguarded behavior, not from collection/import errors. The unchanged stage wrote a manifest without validation proof, ignored resource schema metadata, and emitted no validation/schema identity sections.
+
