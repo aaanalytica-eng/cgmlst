@@ -242,7 +242,7 @@ def test_blastn_stage_uses_only_resolver_updates_for_blastn_adapter_pairs(
 
     monkeypatch.setattr(cgmlst_run, "collect_blastn_pairs", fake_collect)
     monkeypatch.setattr(cgmlst_run, "run_blastn_fallback_search", fake_run)
-    monkeypatch.setattr(cgmlst_run, "_resolve_candidates", fake_resolve)
+    monkeypatch.setattr(cgmlst_run, "resolve_candidates", fake_resolve)
     monkeypatch.setattr(cgmlst_run, "_load_genome_sequences_for", fake_load_genomes)
     monkeypatch.setattr(cgmlst_run, "load_locus_info", fake_load_locus_info)
     monkeypatch.setattr(cgmlst_run, "load_allele_lmdb", fake_load_lmdb)

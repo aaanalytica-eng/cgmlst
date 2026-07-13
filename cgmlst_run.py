@@ -54,7 +54,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -71,7 +71,7 @@ from blastn_fallback import (
 from blastn_pairs import collect_blastn_pairs
 from candidate_audit import CandidateAuditContext, write_result_rows_audit
 from candidate_sequences import write_result_rows_candidate_fasta
-from cgmlst.alleles import get_global_allele_id, load_overlay_fasta
+from cgmlst.alleles import get_global_allele_id, load_canonical_fasta, load_overlay_fasta
 from cgmlst.alleles import register_novel_allele as portable_register_novel_allele
 from cgmlst.contigs import (
     ContigId,
@@ -103,13 +103,17 @@ from cgmlst.models import (
     BatchId,
     BatchIdentity,
     CandidateCall,
+    FailureReason,
+    FinalCall,
+    FinalStatus,
+    QcResult,
     RunId,
     SchemaIdentity,
     SequenceDigest,
 )
-from cgmlst.resolver import (
-    resolve_candidates as _resolve_candidates,
-)  # TODO: wire after engines produce full CandidateCall lists (from LM/subseq/blastn). _ prefix keeps (F401 review fix); stubs like _cluster_candidates_by_iou inside resolver for future.
+from cgmlst.alignment import align_global
+from cgmlst.qc import evaluate_target_qc
+from cgmlst.resolver import resolve_candidates
 from tool_resolver import ToolSearchRequest, resolve_tool
 
 
@@ -2468,7 +2472,7 @@ def stage_blastn_fallback(
         )
 
     # resolver for paralog (two regions) and updates (adapter never chooses/mutates)
-    blastn_resolved = _resolve_candidates(list(blastn_calls))
+    blastn_resolved = resolve_candidates(list(blastn_calls))
     blastn_updates_from_resolved: dict[tuple[str, str], dict] = {}
     for fc in blastn_resolved:
         g = str(fc.genome.genome)
@@ -5265,6 +5269,239 @@ def _emit_pass1_candidate_ledger(  # noqa: PLR0913 - explicit stage inputs, no s
         )
 
 
+def _extract_candidate_sequence(
+    c: CandidateCall, staged: dict[str, StagedGenome]
+) -> str:
+    """Extract the oriented candidate sequence from the staged pseudogenome."""
+    sg = staged.get(str(c.genome.genome))
+    if sg is None or c.pseudogenome_start <= 0 or c.pseudogenome_end <= 0:
+        return ""
+    raw = sg.pseudogenome[c.pseudogenome_start - 1 : c.pseudogenome_end]
+    if c.alignment.strand == "-":
+        raw = rc(raw)
+    return raw.upper()
+
+
+def _enrich_pass1_candidate_qc(
+    candidates: list[CandidateCall],
+    staged: dict[str, StagedGenome],
+    ref_sequences: dict[str, str],
+    min_identity: float,
+    seq_by_cid: dict[str, str],
+) -> list[CandidateCall]:
+    """Compute real QC for pass1 candidates and return enriched copies."""
+    enriched: list[CandidateCall] = []
+    for c in candidates:
+        seq = _extract_candidate_sequence(c, staged)
+        seq_by_cid[str(c.candidate_id)] = seq
+        if c.acceptance is not Acceptance.ACCEPTED:
+            enriched.append(c)
+            continue
+        try:
+            pident_val = float(c.raw_pident or 0)
+        except (ValueError, TypeError):
+            pident_val = 0.0
+        if pident_val < min_identity:
+            enriched.append(
+                replace(
+                    c,
+                    acceptance=Acceptance.REJECTED,
+                    failure_reason=FailureReason.LOW_IDENTITY,
+                    decision_reason=(c.decision_reason + ";low_identity")
+                    if c.decision_reason
+                    else "low_identity",
+                )
+            )
+            continue
+        refseq = ref_sequences.get(str(c.locus), "")
+        qc = QcResult.empty()
+        if refseq and seq:
+            try:
+                aln_res = align_global(refseq, seq)
+                tqc = evaluate_target_qc(
+                    refseq, seq, aln_res, "fragment", min_identity=min_identity
+                )
+                qc = QcResult(
+                    overall=tqc.overall,
+                    query_covered=tqc.query_covered,
+                    length_ok=tqc.length_ok,
+                    no_ambig=tqc.no_ambig,
+                    in_frame=tqc.in_frame,
+                    start_codon=tqc.start_codon,
+                    stop_codon=tqc.stop_codon,
+                    no_internal_stop=tqc.no_internal_stop,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        if qc.overall:
+            enriched.append(replace(c, qc=qc, selected=True))
+        else:
+            enriched.append(
+                replace(
+                    c, qc=qc, acceptance=Acceptance.REJECTED,
+                    failure_reason=FailureReason.QC_FAILED,
+                    decision_reason=(c.decision_reason + ";qc_failed")
+                    if c.decision_reason else "qc_failed",
+                )
+            )
+    return enriched
+
+
+
+def _final_status_to_legacy(
+    status: FinalStatus, qc_overall: bool, note: str
+) -> str:
+    """Map a FinalStatus enum to the legacy AlleleStatus string."""
+    if status is FinalStatus.KNOWN:
+        return "known"
+    if status is FinalStatus.REGISTERED:
+        return "registered"
+    if status is FinalStatus.PARALOG:
+        return "paralog"
+    if status is FinalStatus.LOW_IDENTITY:
+        return "low_identity"
+    if status is FinalStatus.AMBIGUOUS:
+        return "invalid"
+    if status is FinalStatus.INVALID:
+        if "genome_not_found" in note:
+            return "genome_not_found"
+        return "invalid"
+    if qc_overall:
+        return "novel_candidate"
+    return "invalid"
+
+
+def _final_call_to_result_row(fc: FinalCall) -> list[str]:
+    """Convert a FinalCall to a RESULTS_HEADER-ordered result row list."""
+    status = _final_status_to_legacy(fc.status, fc.qc.overall, fc.note)
+    p = "PASS"
+    return [
+        str(fc.genome.genome),
+        str(fc.locus),
+        fc.allele_id,
+        status,
+        str(fc.length or ""),
+        fc.pident or "",
+        fc.qcov or "",
+        str(fc.extended).lower(),
+        fc.strand or "",
+        str(fc.genome_start or ""),
+        str(fc.genome_end or ""),
+        fc.md5 or "",
+        p if fc.qc.overall else "FAIL",
+        p if fc.qc.query_covered else "FAIL",
+        p if fc.qc.length_ok else "FAIL",
+        p if fc.qc.no_ambig else "FAIL",
+        p if fc.qc.in_frame else "FAIL",
+        p if fc.qc.start_codon else "FAIL",
+        p if fc.qc.stop_codon else "FAIL",
+        p if fc.qc.no_internal_stop else "FAIL",
+        fc.note or "",
+    ]
+
+
+
+def _resolve_pass1_to_rows(
+    search_out: Path,
+    merged_dir: Path,
+    alleles_dir: Path,
+    ref_fasta: Path,
+    schema: SchemaIdentity,
+    batch: BatchIdentity,
+    overlay_dir: Path | None,
+    min_identity: float,
+    output_dir: Path | None = None,
+) -> tuple[list[list[str]], list[dict], int]:
+    """Resolver-driven pass1 typing: produce candidates, enrich QC, resolve, convert.
+
+    Replaces the legacy _type_chunk + _filter_paralogs path. The resolver is
+    the sole scientific decision-maker: no engine-specific override, no legacy
+    paralog filter, no direct result mutation.
+    """
+    genome_ids: set[str] = set()
+    all_loci: set[str] = set()
+    total_hits = 0
+    with open_maybe_gzip(search_out) as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            genome_ids.add(row["sgenome"])
+            all_loci.add(row["query"])
+            total_hits += 1
+    logger.info("  Genomes: %d, Search hits: %d", len(genome_ids), total_hits)
+
+    staged = _staged_genomes_for_pass1(merged_dir, genome_ids)
+    if not staged:
+        logger.warning("  No staged interval map; resolver-driven pass1 skipped")
+        return [], [], 0
+
+    ref_sequences = load_reference_sequences(ref_fasta, all_loci)
+    load_canonical_fasta(alleles_dir)
+    if overlay_dir:
+        try:
+            load_overlay_fasta(overlay_dir)
+        except Exception:  # noqa: BLE001
+            pass
+
+    context = LexicMapPass1Context(
+        run_id=batch.run_id,
+        batch_id=batch.batch_id,
+        batch_ordinal=batch.ordinal,
+        schema=schema,
+        staged_genomes=staged,
+    )
+    produced = produce_pass1_candidates(search_out, context)
+    candidates = list(produced.candidates)
+    logger.info(
+        "  Pass1 candidates: %d emitted (%d rejected, %d malformed)",
+        len(candidates),
+        produced.stats.rejected_rows,
+        produced.stats.malformed_rows,
+    )
+
+    seq_by_cid: dict[str, str] = {}
+    enriched = _enrich_pass1_candidate_qc(
+        candidates, staged, ref_sequences, min_identity, seq_by_cid
+    )
+
+    if enriched:
+        ledger = write_multi_allele_candidate_ledger(
+            tuple(enriched),
+            MultiAlleleCandidateLedgerTarget(
+                directory=output_dir or ref_fasta.parent.parent,
+                stem="pass1_candidates",
+            ),
+        )
+        logger.info(
+            "  Pass1 candidate ledger: %s (%d candidates)",
+            ledger.path.name,
+            ledger.candidate_count,
+        )
+
+    finals = resolve_candidates(enriched)
+    logger.info("  Resolver produced %d final calls", len(finals))
+
+    result_rows: list[list[str]] = []
+    novel_candidates: list[dict] = []
+    for fc in finals:
+        row = _final_call_to_result_row(fc)
+        result_rows.append(row)
+        if fc.status is FinalStatus.MISSING and fc.qc.overall:
+            seq = seq_by_cid.get(str(fc.candidate_id), "")
+            if seq:
+                novel_candidates.append(
+                    {
+                        "locus": str(fc.locus),
+                        "seq": seq,
+                        "md5": fc.md5,
+                        "genome": str(fc.genome.genome),
+                        "pident": fc.pident,
+                        "qcov": fc.qcov,
+                    }
+                )
+
+    return result_rows, novel_candidates, 0
+
+
+
 def stage_type(
     search_out: Path,
     merged_dir: Path,
@@ -5350,57 +5587,23 @@ def stage_type(
         )
     logger.info("  Loci: %d", len(all_loci))
 
-    # â”€â”€ Build genome chunks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    chunks: list[list[str]] = []
-    for i in range(0, len(genome_ids), chunk_size):
-        chunks.append(genome_ids[i : i + chunk_size])
-    logger.info("  Chunks: %d (chunk_size=%d, workers=%d)", len(chunks), chunk_size, workers)
-
-    overlay_dir_str = str(overlay_dir) if overlay_dir else None
-    merged_dir_str = str(merged_dir)
-    alleles_dir_str = str(alleles_dir)
-
-    search_out_str = str(search_out)
-
-    def _chunk_args(gids: list[str]) -> tuple:
-        return (
-            search_out_str,
-            set(gids),
-            merged_dir_str,
-            alleles_dir_str,
-            overlay_dir_str,
-            min_identity,
-            inline_rescue_min_pident,
-            inline_rescue_min_qcov,
+    # C4/O1: resolver-driven pass1 typing. The resolver is the sole scientific
+    # decision-maker: no engine-specific override, no legacy paralog filter.
+    all_result_rows, all_novel_candidates, inline_rescued_total = (
+        _resolve_pass1_to_rows(
+            search_out=search_out,
+            merged_dir=merged_dir,
+            alleles_dir=alleles_dir,
+            ref_fasta=ref_fasta,
+            schema=pass1_schema,
+            batch=pass1_batch,
+            overlay_dir=overlay_dir,
+            min_identity=min_identity,
+            output_dir=output.parent,
         )
+    )
 
-    # â”€â”€ Run workers (parallel or serial) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    all_result_rows: list[list[str]] = []
-    all_novel_candidates: list[dict] = []
-    inline_rescued_total = 0
-
-    if workers and workers > 1 and len(chunks) > 1:
-        from concurrent.futures import ProcessPoolExecutor, as_completed
-
-        max_workers = min(workers, len(chunks))
-        logger.info("  Parallel: %d workers", max_workers)
-        with ProcessPoolExecutor(
-            max_workers=max_workers, initializer=_worker_init, initargs=(locus_info_map,)
-        ) as pool:
-            futures = {pool.submit(_type_chunk, *_chunk_args(g)): g for g in chunks}
-            for fut in as_completed(futures):
-                rrows, cands, inline_rescued_cnt = fut.result()
-                all_result_rows.extend(rrows)
-                all_novel_candidates.extend(cands)
-                inline_rescued_total += inline_rescued_cnt
-    else:
-        # Serial path (workers<=1): identical logic, no IPC.
-        _worker_init(locus_info_map)
-        for g in chunks:
-            rrows, cands, inline_rescued_cnt = _type_chunk(*_chunk_args(g))
-            all_result_rows.extend(rrows)
-            all_novel_candidates.extend(cands)
-            inline_rescued_total += inline_rescued_cnt
+    # Legacy chunk/worker path removed (C4/O1): resolver is sole decision-maker.
 
     # â”€â”€ Register novel candidates sequentially (write-lock safe) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     # Build a md5->allele_id map from registration so subsequent candidates of
@@ -5461,25 +5664,7 @@ def stage_type(
     # alleles, which are already included in stats['known'] below, so
     # typed = known + novel is correct.
 
-    # â”€â”€ Paralog filter (SeqSphere rule: 1 hit OK, >1 -> not found) â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    # Collapse competing hits for the same (genome, locus) to one row: distinct
-    # genomic loci -> status='paralog'; overlapping HSPs -> keep best. Done after
-    # novel back-fill so registered alleles compete correctly, and before the
-    # write loop so results.tsv carries at most one row per (genome, locus) and
-    # stats reflect the final, de-duplicated output.
-    paralog_stats = {"paralog_pairs": 0, "collapsed_dups": 0}
-    if paralog_filter and all_result_rows:
-        row_dicts = [_row_list_to_dict(r) for r in all_result_rows]
-        filtered, paralog_stats = _filter_paralogs(
-            row_dicts, overlap_iou=paralog_overlap_iou, include_invalid=paralog_include_invalid
-        )
-        all_result_rows = [_row_dict_to_list(d) for d in filtered]
-        if paralog_stats["paralog_pairs"] or paralog_stats["collapsed_dups"]:
-            logger.info(
-                "  Paralog filter: %d paralog pairs, %d collapsed dups",
-                paralog_stats["paralog_pairs"],
-                paralog_stats["collapsed_dups"],
-            )
+
 
     # â”€â”€ Write results.tsv â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     # Count novel candidates after back-fill + paralog filter so the figure
@@ -5552,16 +5737,6 @@ def stage_type(
     # or a poor assembly. Warn (do NOT fail) so the user can review.
     _warn_low_typing_per_genome(output, min_genome_typing_pct=min_genome_typing)
 
-    # C4/O1 slice-1: shadow, non-authoritative pass1 candidate ledger. Emitted
-    # last so it demonstrably cannot influence any legacy result/untyped output.
-    _emit_pass1_candidate_ledger(
-        search_out=search_out,
-        merged_dir=merged_dir,
-        output_dir=output.parent,
-        genome_ids=genome_ids_set,
-        schema=pass1_schema,
-        batch=pass1_batch,
-    )
 
 
 def _warn_low_typing_per_genome(results_path: Path, min_genome_typing_pct: float = 70.0) -> None:

@@ -121,8 +121,8 @@ def _read_ledger_rows(path: Path) -> tuple[tuple[str, ...], ...]:
     return tuple(rows[1:])
 
 
-def test_stage_type_emits_shadow_pass1_candidate_ledger(tmp_path: Path) -> None:
-    """stage_type writes a canonically-parseable shadow pass1 ledger."""
+def test_stage_type_emits_authoritative_pass1_candidate_ledger(tmp_path: Path) -> None:
+    """stage_type writes a canonically-parseable authoritative pass1 ledger (C4/O1)."""
     paths = _write_inputs(tmp_path)
 
     cgmlst_run.stage_type(
@@ -148,7 +148,7 @@ def test_stage_type_emits_shadow_pass1_candidate_ledger(tmp_path: Path) -> None:
     assert legacy["genome_start"] == "21"
     assert legacy["genome_end"] == "80"
 
-    # Shadow ledger: exactly one immutable pass1_candidates ledger written.
+    # Authoritative ledger: exactly one immutable pass1_candidates ledger written.
     ledgers = tuple(paths["output"].parent.glob("pass1_candidates.*.tsv.gz"))
     assert len(ledgers) == 1, f"expected one pass1 ledger, found {ledgers}"
 
