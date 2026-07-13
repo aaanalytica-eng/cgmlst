@@ -120,6 +120,7 @@ unfixable = []
 "tests/test_synthetic_fixture_validation.py" = ["ALL"]
 "tests/test_tool_resolver.py" = ["ALL"]
 "tests/test_untyped_no_hsp_pairs.py" = ["ALL"]
+"tests/test_pipeline_c6.py" = ["ALL"]
 "tests/test_validate_locus_mapping.py" = ["ALL"]
 
 [tool.ruff.lint.pydocstyle]
