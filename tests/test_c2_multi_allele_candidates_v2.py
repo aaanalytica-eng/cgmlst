@@ -250,6 +250,72 @@ def test_rare_final_exhaustive_chunk_candidate_is_preserved_in_ledger(
     assert ledger.sha256
 
 
+def _ledger_rows(ledger_path: Path) -> tuple[tuple[str, ...], ...]:
+    with gzip.open(ledger_path, "rt", encoding="utf-8") as handle:
+        return tuple(tuple(line.split("\t")) for line in handle.read().splitlines()[1:])
+
+
+def _reconstructed_candidate(
+    *, query_id: str = "LOC1__allele__5", contig_start: str = "1"
+) -> object:
+    evidence = _exact_candidate_evidence()
+    evidence["decision_reason"] = "candidate_reconstructed"
+    evidence["query_id"] = query_id
+    evidence["contig_start"] = contig_start
+    evidence["contig_end"] = str(int(contig_start) + 11)
+    evidence["pseudogenome_start"] = contig_start
+    evidence["pseudogenome_end"] = str(int(contig_start) + 11)
+    return candidate_call_from_subseq_evidence(
+        evidence,
+        schema=SchemaIdentity(schema_fingerprint=SequenceDigest("f" * 64), schema_code="c2"),
+        batch=BatchIdentity(run_id=RunId("r1"), batch_id=BatchId("b1"), ordinal=1),
+    )
+
+
+def test_candidate_reconstructed_ledger_round_trips(tmp_path: Path) -> None:
+    candidate = _reconstructed_candidate()
+    ledger = write_multi_allele_candidate_ledger(
+        (candidate,),
+        MultiAlleleCandidateLedgerTarget(directory=tmp_path, stem="pass2_candidates"),
+    )
+
+    parsed = parse_candidate_ledger_rows(CANDIDATE_LEDGER_V1_COLUMNS, _ledger_rows(ledger.path))
+
+    assert len(parsed) == 1
+    assert parsed[0].acceptance is Acceptance.ACCEPTED
+    assert parsed[0].failure_reason is FailureReason.NONE
+    assert parsed[0].candidate_id == candidate.candidate_id
+
+
+def test_combine_dedups_identical_cross_round_candidate_ids(tmp_path: Path) -> None:
+    candidate = _reconstructed_candidate()
+
+    combined = combine_multi_allele_candidate_rounds(((candidate,), (candidate,)))
+    ledger = write_multi_allele_candidate_ledger(
+        combined,
+        MultiAlleleCandidateLedgerTarget(directory=tmp_path, stem="pass2_candidates"),
+    )
+    parsed = parse_candidate_ledger_rows(CANDIDATE_LEDGER_V1_COLUMNS, _ledger_rows(ledger.path))
+
+    assert [call.candidate_id for call in combined] == [candidate.candidate_id]
+    assert [call.candidate_id for call in parsed] == [candidate.candidate_id]
+
+
+def test_combine_preserves_distinct_same_pair_candidates(tmp_path: Path) -> None:
+    first = _reconstructed_candidate(query_id="LOC1__allele__5", contig_start="1")
+    second = _reconstructed_candidate(query_id="LOC1__allele__749", contig_start="50")
+
+    combined = combine_multi_allele_candidate_rounds(((first,), (second,)))
+    ledger = write_multi_allele_candidate_ledger(
+        combined,
+        MultiAlleleCandidateLedgerTarget(directory=tmp_path, stem="pass2_candidates"),
+    )
+    parsed = parse_candidate_ledger_rows(CANDIDATE_LEDGER_V1_COLUMNS, _ledger_rows(ledger.path))
+
+    assert [call.candidate_id for call in parsed] == [first.candidate_id, second.candidate_id]
+    assert len({call.candidate_id for call in parsed}) == 2
+
+
 def test_c2_producer_does_not_lookup_or_assign_alleles(tmp_path: Path) -> None:
     class _LookupMustNotRun:
         def get(self, _key: str, _default: str = "") -> str:
