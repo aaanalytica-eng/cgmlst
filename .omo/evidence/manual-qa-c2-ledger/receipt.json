@@ -1,0 +1,23 @@
+{
+  "command": "python /work/temp/c2_manual_qa.py",
+  "ledger": "pass2_candidates.95c39fdb17f90b71.tsv.gz",
+  "ledger_sha256": "95c39fdb17f90b71971928b4cd3c8d11599eb8fe3c73c07239ed9c0c2b14423b",
+  "combined_count": 2,
+  "parsed_count": 2,
+  "candidate_ids": [
+    "eb49a27c72a5bcd867913dbc6b20c4f9425b1da6ddf822588f32baefcd3f7dfb",
+    "a7c1118dedbeab546bd3d2f2b7bc6059561adad3445f0d2ade5f9e36ac999006"
+  ],
+  "query_allele_ids": [
+    "5",
+    "749"
+  ],
+  "acceptance": [
+    "accepted",
+    "accepted"
+  ],
+  "failure_reasons": [
+    "none",
+    "none"
+  ]
+}

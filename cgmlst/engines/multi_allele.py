@@ -119,9 +119,16 @@ def combine_multi_allele_candidate_rounds(
 ) -> tuple[CandidateCall, ...]:
     """Combine representative and exhaustive chunk candidates without pair-key collapse."""
     candidates: list[CandidateCall] = []
+    seen_candidate_ids: set[str] = set()
     for round_candidates in rounds:
-        candidates.extend(round_candidates)
-    # cids should be unique (plan); multiplicity only across distinct hits
+        for candidate in round_candidates:
+            candidate_id = str(candidate.candidate_id)
+            if candidate_id in seen_candidate_ids:
+                continue
+            seen_candidate_ids.add(candidate_id)
+            candidates.append(candidate)
+    # Preserve every distinct physical hit; collapse only the same
+    # content-addressed call re-emitted by overlapping search rounds.
     return tuple(candidates)
 
 

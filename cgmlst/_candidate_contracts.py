@@ -120,9 +120,15 @@ def _failure_reason(value: str) -> FailureReason:
         return FailureReason.UNKNOWN
     if value.startswith("parse_error:"):
         return FailureReason.UNKNOWN
-    if value in {"exact_known", "finder_hit"}:
-        # Accepted-hit decision reasons (compatibility adapter + pass1 finder)
-        # carry no failure: the candidate cleared mapping/QC and is ACCEPTED.
+    if value in {
+        "exact_known",
+        "finder_hit",
+        "candidate_reconstructed",
+        "unresolved",
+        "novel_candidate",
+    }:
+        # Accepted or neutral producer decision reasons carry no failure. The
+        # resolver, not a finder/producer, assigns their eventual FinalStatus.
         return FailureReason.NONE
     try:
         return FailureReason(value)
