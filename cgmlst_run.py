@@ -1435,18 +1435,17 @@ def stage_pass2(
         ref_mode: MultiAlleleReferenceMode,
         schema: SchemaIdentity | None = None,
         batch: BatchIdentity | None = None,
-    ) -> tuple[
-        dict[tuple[str, str], str],
-        list[dict],
-        dict[tuple[str, str], str],
-        list[tuple[CandidateCall, ...]],
-    ]:
+    ) -> tuple[tuple[CandidateCall, ...], ...]:
+        """Produce one immutable candidate collection per multi-allele search round.
+
+        Do not aggregate by ``(genome, locus)`` here: one pair can have several
+        physical hits from representative and exhaustive reference rounds.  The
+        caller combines these collections only by content-addressed candidate ID
+        immediately before writing the immutable ledger.
+        """
         round_loci = sorted({l for _, l in pairs})
         if not round_loci:
-            return {}, [], {}, []
-        typed_all: dict[tuple[str, str], str] = {}
-        novel_all: list[dict] = []
-        pair_md5_all: dict[tuple[str, str], str] = {}
+            return ()
         candidate_rounds: list[tuple[CandidateCall, ...]] = []
         search_result = run_multi_allele_search(
             LexicMapMultiSearchRequest(
@@ -1480,16 +1479,10 @@ def stage_pass2(
                 interval_map=_load_contig_interval_map(merged_dir),
                 compatibility_resolve=False,
             )
-            # C2: candidate emission is source; found used only as fallback for v1 compat count.
-            # All hits (rep+chunks) become CandidateCall regardless; ledger receives full before any row.
-            typed = resolution.found
-            novel = resolution.novel_candidates
-            pair_md5 = resolution.pair_md5
-            typed_all.update(typed)
-            novel_all.extend(novel)
-            pair_md5_all.update(pair_md5)
+            # C2: append the complete round collection before any pair-level
+            # operation.  This preserves every distinct call for the ledger.
             candidate_rounds.append(tuple(resolution.typed_candidates))
-        return typed_all, novel_all, pair_md5_all, candidate_rounds
+        return tuple(candidate_rounds)
 
     # Resolve extracted subseq records -> known allele ids / novel candidates.
     # Shared with stage_pass3 (review #11). Wrapped in try/finally so a crash
@@ -1498,25 +1491,14 @@ def stage_pass2(
     try:
         first_mode: MultiAlleleReferenceMode = ref_options.mode
         first_label = "" if first_mode == "all" else "representatives"
-        newly_typed, novel_candidates, pair_md5, pass2_candidate_rounds = _run_pass2_reference(
+        pass2_candidate_rounds = _run_pass2_reference(
             no_hsp_pairs, first_label, first_mode, schema=schema, batch=batch
         )
-
-        logger.info("  Newly typed by pass2: %d pairs", len(newly_typed))
 
         # C2/Todo10: pass2 is now a pure candidate producer. Do not register
         # novel alleles or assign allele IDs in this stage; C5/C6 will perform
         # registration after centralized resolution/state commits.
-        if register_novel and novel_candidates:
-            logger.info(
-                "  Deferred pass2 novel registration for %d candidate sequences",
-                len(novel_candidates),
-            )
-        n_registered = 0
-
-        pass2_candidate_calls = combine_multi_allele_candidate_rounds(
-            tuple(pass2_candidate_rounds),
-        )
+        pass2_candidate_calls = combine_multi_allele_candidate_rounds(pass2_candidate_rounds)
         if pass2_candidate_calls:
             ledger = write_multi_allele_candidate_ledger(
                 pass2_candidate_calls,
@@ -1540,7 +1522,6 @@ def stage_pass2(
         for lk in locus_md5s.values():
             if lk is not None:
                 lk.close()
-    return len(newly_typed) + n_registered
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•

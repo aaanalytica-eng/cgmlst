@@ -1,0 +1,1 @@
+TEARDOWN: .qa-venv removed=yes; notepad exists=yes
