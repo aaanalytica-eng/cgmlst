@@ -122,6 +122,7 @@ unfixable = []
 "tests/test_untyped_no_hsp_pairs.py" = ["ALL"]
 "tests/test_pipeline_c6.py" = ["ALL"]
 "tests/test_export_c7.py" = ["ALL"]
+"tests/test_validation_c8.py" = ["ALL"]
 "tests/test_validate_locus_mapping.py" = ["ALL"]
 
 [tool.ruff.lint.pydocstyle]
