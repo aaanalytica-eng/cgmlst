@@ -40,16 +40,12 @@ Run a single stage:
 
 from __future__ import annotations
 
-
-class CgmlstError(Exception):
-    """Pipeline error indicating a validation or execution failure."""
-
-
 import argparse
 import csv
 import hashlib
 import io
 import itertools
+import json
 import logging
 import os
 import random
@@ -59,6 +55,7 @@ import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, NotRequired, TypedDict
@@ -114,6 +111,11 @@ from cgmlst.resolver import (
     resolve_candidates as _resolve_candidates,
 )  # TODO: wire after engines produce full CandidateCall lists (from LM/subseq/blastn). _ prefix keeps (F401 review fix); stubs like _cluster_candidates_by_iou inside resolver for future.
 from tool_resolver import ToolSearchRequest, resolve_tool
+
+
+class CgmlstError(Exception):
+    """Pipeline error indicating a validation or execution failure."""
+
 
 AlleleStatus = Literal[
     "known",
@@ -322,8 +324,6 @@ class SubseqResolutionResult:
 
 # _candidate_call_from_subseq_evidence moved to cgmlst.engines.lexicmap (C2: LexicMap engine layer)
 # Re-exported for internal/compat use; now central source of CandidateCall for multi hits.
-from datetime import UTC
-
 from Bio import SeqIO
 
 try:
@@ -3318,6 +3318,77 @@ def _input_sha256_by_genome(genome_files: list[Path]) -> dict[str, SequenceDiges
     return mapping
 
 
+def _discover_resource_schema(ref_fasta: Path) -> dict[str, str]:
+    required_fields = ("schema_code", "schema_name", "schema_fingerprint")
+    for directory in (ref_fasta.parent, *ref_fasta.parent.parents):
+        manifest_path = directory / "resource_manifest.json"
+        if not manifest_path.is_file():
+            continue
+
+        try:
+            raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            message = f"invalid resource manifest {manifest_path}: {exc}"
+            raise CgmlstError(message) from exc
+
+        if not isinstance(raw_manifest, dict):
+            message = f"resource manifest {manifest_path} must be a JSON object"
+            raise CgmlstError(message)
+
+        identity: dict[str, str] = {}
+        for field in required_fields:
+            value = raw_manifest.get(field)
+            if not isinstance(value, str) or not value.strip():
+                message = f"resource manifest {manifest_path} requires nonempty string {field}"
+                raise CgmlstError(message)
+            identity[field] = value
+        identity["resource_manifest"] = str(manifest_path)
+        return identity
+
+    message = f"resource manifest is required near reference FASTA: {ref_fasta}"
+    raise CgmlstError(message)
+
+
+def _validation_metadata(run_params: dict) -> dict:
+    final_validation = run_params.get("final_validation", "off")
+    if final_validation not in ("off", "sample", "all"):
+        message = (
+            f"invalid final validation mode: {final_validation!r}; "
+            "expected off, sample, or all"
+        )
+        raise CgmlstError(message)
+
+    validation = {"mode": final_validation}
+    if final_validation in ("sample", "all"):
+        report_value = run_params.get("final_validation_report")
+        if not report_value:
+            message = "final validation report is required for sample/all validation"
+            raise CgmlstError(message)
+        try:
+            report_path = Path(report_value)
+        except TypeError as exc:
+            message = "final validation report path is invalid"
+            raise CgmlstError(message) from exc
+        try:
+            report_meta = _file_meta(report_path)
+        except OSError as exc:
+            message = f"final validation report is not readable: {report_path}"
+            raise CgmlstError(message) from exc
+        if (
+            report_meta is None
+            or report_meta["size_bytes"] <= 0
+            or not report_meta.get("sha256")
+        ):
+            message = (
+                "final validation report must be an existing nonempty hashable file: "
+                f"{report_path}"
+            )
+            raise CgmlstError(message)
+        validation["report"] = report_meta
+
+    return validation
+
+
 def _file_meta(path: Path) -> dict | None:
     """Size + sha256 + mtime_iso for a file (None if missing)."""
     if not path.is_file():
@@ -3383,10 +3454,20 @@ def stage_manifest(
     typing summary derived from results.tsv, and per-stage file timings
     (best-effort, from file mtimes).
     """
-    import json
-    from datetime import datetime
-
     logger.info("=== Write run manifest ===")
+    schema_identity = _discover_resource_schema(ref_fasta)
+    if schema not in (
+        schema_identity["schema_code"],
+        schema_identity["schema_name"],
+    ):
+        message = (
+            "schema identity conflict: "
+            f"{schema!r} does not match {schema_identity['resource_manifest']}"
+        )
+        raise CgmlstError(message)
+
+    validation = _validation_metadata(run_params)
+
     inputs = {
         "genomes": [{"path": str(p), "sha256": _sha256_file(p)} for p in genome_files],
         "ref_fasta": _file_meta(ref_fasta),
@@ -3409,26 +3490,25 @@ def stage_manifest(
         "created_utc": datetime.now(UTC).isoformat(),
         "schema": schema,
         "run_params": run_params,
+        "validation": validation,
         "inputs": inputs,
         "outputs": outputs,
         "results_summary": summary,
     }
+    manifest["schema_identity"] = schema_identity
 
     manifest_out.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with open(manifest_out, "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
-        logger.info("  Manifest: %s", manifest_out)
-        if summary:
-            logger.info(
-                "  Typing: %s typed / %s (%.2f%%), %d genomes",
-                summary["typed"],
-                summary["total_rows"],
-                summary["typing_pct"],
-                summary["genomes"],
-            )
-    except Exception as e:  # noqa: BLE001
-        logger.warning("  Failed to write manifest: %s", e)
+    with manifest_out.open("w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    logger.info("  Manifest: %s", manifest_out)
+    if summary:
+        logger.info(
+            "  Typing: %s typed / %s (%.2f%%), %d genomes",
+            summary["typed"],
+            summary["total_rows"],
+            summary["typing_pct"],
+            summary["genomes"],
+        )
 
 
 def stage_index(merged_dir: Path, index_dir: Path) -> None:

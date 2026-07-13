@@ -17,12 +17,24 @@ def _run_manifest(
     report_path: Path | None = None,
     resource_manifest: dict[str, str] | None = None,
     malformed_resource_manifest: str | None = None,
+    missing_resource_manifest: bool = False,
 ) -> Path:
     prepared_dir = tmp_path / "prepared" / "01"
     pass1_dir = prepared_dir / "pass1_reference"
     pass1_dir.mkdir(parents=True)
     ref_fasta = pass1_dir / "pass1.fasta"
     ref_fasta.write_text(">LOC_A\nATG\n", encoding="utf-8")
+
+    if (
+        not missing_resource_manifest
+        and resource_manifest is None
+        and malformed_resource_manifest is None
+    ):
+        resource_manifest = {
+            "schema_code": "Ecoli",
+            "schema_name": "Escherichia coli cgMLST",
+            "schema_fingerprint": "f" * 64,
+        }
 
     if resource_manifest is not None or malformed_resource_manifest is not None:
         resource_manifest_path = prepared_dir / "resource_manifest.json"
@@ -69,6 +81,16 @@ def test_stage_manifest_rejects_final_validation_without_report(tmp_path: Path) 
         )
 
     assert not manifest_out.exists()
+
+
+def test_stage_manifest_rejects_missing_resource_manifest(tmp_path: Path) -> None:
+    """Reject publication when the prepared resource manifest is absent."""
+    manifest_out = tmp_path / "run_manifest.json"
+
+    with pytest.raises(CgmlstError, match="resource manifest"):
+        _run_manifest(tmp_path, missing_resource_manifest=True)
+
+    assert not manifest_out.exists()  # noqa: S101
 
 
 def test_stage_manifest_rejects_conflicting_resource_schema(tmp_path: Path) -> None:

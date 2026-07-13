@@ -34,3 +34,107 @@ tests\test_manifest_fail_closed.py:115: Failed
 
 Interpretation: the red tests fail at the existing unguarded behavior, not from collection/import errors. The unchanged stage wrote a manifest without validation proof, ignored resource schema metadata, and emitted no validation/schema identity sections.
 
+Current implementation attempt
+Scope verified: cgmlst_run.py only; tests/test_manifest_fail_closed.py unchanged; no commit.
+
+GREEN targeted test
+Invocation: .\\.venv\\Scripts\\python.exe -m pytest -q tests/test_manifest_fail_closed.py
+Exit: 0
+Observed output:
+.....                                                                    [100%]
+5 passed in 0.91s
+
+Compilation
+Invocation: .\\.venv\\Scripts\\python.exe -m py_compile cgmlst_run.py
+Exit: 0
+Observed output: empty stdout/stderr.
+
+Publication-guard check
+Invocation: if (Test-Path 'tests/test_stage_manifest_publication_guard.py') { .\\.venv\\Scripts\\python.exe -m pytest -q tests/test_stage_manifest_publication_guard.py } else { Write-Output 'ABSENT: tests/test_stage_manifest_publication_guard.py'; exit 0 }
+Exit: 0
+Observed output: ABSENT: tests/test_stage_manifest_publication_guard.py
+
+Required Ruff runs
+Invocation: .\\.venv\\Scripts\\python.exe -m ruff check --output-format concise tests/test_manifest_fail_closed.py
+Exit: 1
+Observed output: Found 16 errors; all findings are in the unchanged test file (module/function docstrings, import formatting, assertions, and fixture argument count).
+Invocation: .\\.venv\\Scripts\\python.exe -m ruff check --output-format concise cgmlst_run.py
+Exit: 1
+Observed output: Found 541 errors in the existing large module. A HEAD comparison showed the surrounding filewide findings are residual/pre-existing; no broad cleanup was made. The final local helper/import restructuring addressed the newly introduced local style findings. Per the user's stop instruction, no additional broad Ruff run was made.
+
+Manual QA, temporary directory, direct stage_manifest
+Invocation: PowerShell here-string direct driver piped to & .\\.venv\\Scripts\\python.exe -, importing CgmlstError and stage_manifest. Temporary root: C:\\Users\\dmist\\AppData\\Local\\Temp\\manifest_p0_qa_7i_ip71b\\ (removed by TemporaryDirectory cleanup).
+Scenario: final_validation=all with a missing report; no resource manifest.
+Observed output: MISSING_REPORT_ERROR=final validation report must be an existing nonempty hashable file: C:\\Users\\dmist\\AppData\\Local\\Temp\\manifest_p0_qa_7i_ip71b\\missing_report\\missing.tsv; MISSING_REPORT_OUTPUT_EXISTS=False.
+Scenario: final_validation=sample with a valid nonempty report and matching prepared/resource_manifest.json containing Ecoli, Escherichia coli cgMLST, and a 64-character fingerprint.
+Observed output: SUCCESS_SCHEMA_CODE=Ecoli; SUCCESS_SCHEMA_MANIFEST_NAME=resource_manifest.json; SUCCESS_VALIDATION_MODE=sample; SUCCESS_REPORT_SHA256_MATCH=True; SUCCESS_REPORT_SIZE_MATCH=True.
+Cleanup observable: TEMP_CLEANED=True. Captured artifact: this evidence file.
+
+Correction attempt: missing-resource regression RED
+Hypotheses and runtime/source evidence:
+1. User-code logic: `_discover_resource_schema` may skip absence and return None. Confirmed by source at cgmlst_run.py:3349 and the regression output below.
+2. Import/runtime mismatch: the test may load a different module. Refuted by the failure identifying `cgmlst_run.CgmlstError` and exercising `stage_manifest` from this worktree.
+3. Output-path side effect may occur before validation. The RED test's failure is `DID NOT RAISE`, so the blocker is the missing guard, not a later write-path exception.
+
+RED regression test before correction
+Invocation: & .\\.venv\\Scripts\\python.exe -m pytest -q tests/test_manifest_fail_closed.py::test_stage_manifest_rejects_missing_resource_manifest
+Exit: 1
+Observed output:
+F                                                                        [100%]
+================================== FAILURES ===================================
+____________ test_stage_manifest_rejects_missing_resource_manifest __________
+E       Failed: DID NOT RAISE <class 'cgmlst_run.CgmlstError'>
+tests\\test_manifest_fail_closed.py:77: Failed
+=========================== short test summary info ============================
+FAILED tests/test_manifest_fail_closed.py::test_stage_manifest_rejects_missing_resource_manifest
+1 failed in 1.03s
+
+Correction details
+Production change: cgmlst_run.py `_discover_resource_schema` now returns a non-optional identity and raises `CgmlstError("resource manifest is required near reference FASTA: ...")` when no manifest is found. `stage_manifest` calls this before validation metadata, output construction, `manifest_out.parent.mkdir`, or file write. The module-level `json` import was not retained; local imports are used in the helper and stage to avoid introducing E402 in the changed import area. Existing resource/schema identity and validation metadata behavior remains intact.
+Test change: tests/test_manifest_fail_closed.py adds `test_stage_manifest_rejects_missing_resource_manifest`; the fixture now supplies a valid resource manifest by default so existing success/report tests continue to exercise their original conditions, with explicit absence only in the new regression.
+
+GREEN focused regression suite
+Invocation: & .\\.venv\\Scripts\\python.exe -m pytest -q tests/test_manifest_fail_closed.py
+Exit: 0
+Observed output: `......                                                                   [100%]` and `6 passed in 1.06s`.
+
+Compilation
+Invocation: & .\\.venv\\Scripts\\python.exe -m py_compile cgmlst_run.py
+Exit: 0
+Observed output: empty stdout/stderr.
+
+Ruff concise changed-line E402 check
+Invocation: `$ruff = @(& .\\.venv\\Scripts\\python.exe -m ruff check --output-format concise cgmlst_run.py 2>&1); $exit = $LASTEXITCODE; $e402 = @($ruff | Where-Object { $_ -match ' E402 ' }); Write-Output "RUFF_EXIT=$exit"; Write-Output "RUFF_E402_COUNT=$($e402.Count)"; $e402 | Select-Object -First 3; $e402 | Select-Object -Last 3; Write-Output 'CHANGED_IMPORT_LINES:'; git diff -U0 -- cgmlst_run.py | Select-String '^\\+.*(import json|_discover_resource_schema|resource manifest|schema_identity)'`
+Exit: command 0; Ruff exit 1 due legacy root-file findings.
+Observed output: `RUFF_EXIT=1`, `RUFF_E402_COUNT=33`; reported E402 locations are existing module-level import debt (first lines 48-50, last lines 325, 327, 6823). The changed additions are local `import json` statements inside functions, and no changed-line E402 was reported. No broad lint cleanup performed.
+
+Manual QA, temporary direct stage_manifest, cleaned
+Invocation: PowerShell here-string driver piped to `& .\\.venv\\Scripts\\python.exe -`, using `TemporaryDirectory(prefix="manifest_p0_qa_")`.
+Scenario: no resource manifest; direct `stage_manifest` call.
+Observed output: `MISSING_RESOURCE_ERROR=resource manifest is required near reference FASTA: C:\\Users\\dmist\\AppData\\Local\\Temp\\manifest_p0_qa_8rj5_u4r\\prepared\\01\\pass1_reference\\pass1.fasta`; `MISSING_RESOURCE_OUTPUT_EXISTS=False`.
+Scenario: valid `resource_manifest.json`, valid nonempty validation report, matching schema.
+Observed output: `SUCCESS_SCHEMA_CODE=Ecoli`; `SUCCESS_SCHEMA_MANIFEST_NAME=resource_manifest.json`; `SUCCESS_VALIDATION_MODE=sample`; `SUCCESS_REPORT_SHA256_MATCH=True`; `SUCCESS_REPORT_SIZE_MATCH=True`.
+Cleanup observable: `TEMP_CLEANED=True`.
+
+DoneClaim: missing resource manifests now fail closed before publication, the direct regression is green, valid identity/report publication remains green, compilation passes, only legacy Ruff E402 debt remains, and no commit was created.
+
+Final changed-line Ruff verification
+Invocation: PowerShell inline mapper ran `.\\.venv\\Scripts\\python.exe -m ruff check --output-format json cgmlst_run.py tests/test_manifest_fail_closed.py` and mapped each JSON finding against `git diff --unified=0 -- cgmlst_run.py tests/test_manifest_fail_closed.py`.
+Exit: Ruff 1 because legacy findings remain outside changed lines; mapper result is PASS.
+Observed output: `RUFF_TOTAL=503`, `RUFF_CHANGED=0`, `CHANGED_LINES=126`, `RESULT=PASS`.
+
+Final required verification
+Invocation: `.\\.venv\\Scripts\\python.exe -m pytest -q tests/test_manifest_fail_closed.py`
+Exit: 0; observed `6 passed in 1.68s`.
+Invocation: `.\\.venv\\Scripts\\python.exe -m py_compile cgmlst_run.py`
+Exit: 0; observed empty stdout/stderr.
+
+Final temporary manual API smoke
+Invocation: PowerShell inline driver piped to `.\\.venv\\Scripts\\python.exe -`, using `TemporaryDirectory(prefix="manifest_p0_smoke_")` and direct `stage_manifest` calls.
+Scenario: missing `prepared/01/resource_manifest.json`; observed `MISSING_RESOURCE_ERROR=resource manifest is required near reference FASTA: ...` and `MISSING_RESOURCE_OUTPUT_EXISTS=False`.
+Scenario: valid resource manifest plus nonempty validation report; observed `SUCCESS_SCHEMA_CODE=Ecoli`, `SUCCESS_VALIDATION_MODE=sample`, `SUCCESS_REPORT_SHA256_MATCH=True`, and `SUCCESS_REPORT_SIZE_MATCH=True`.
+Cleanup observable: `TEMP_CLEANED=True`.
+Captured artifact: `.omo/evidence/task-P0-manifest-fail-closed-2026-07-13.txt`.
+
+DoneClaim: exactly the five reported changed-line Ruff findings are fixed within the authorized files; required tests, compilation, exact changed-line attribution, and both manual API scenarios pass.
+
