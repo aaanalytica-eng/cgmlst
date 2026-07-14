@@ -30,6 +30,8 @@ __all__ = [
 # Keyed (locus, sha256) -> global_id . SHA-256 identity; both-orients via seq+rc.
 _CANONICAL: dict[tuple[str, str], str] = {}
 _OVERLAY: dict[tuple[str, str], str] = {}
+_CANONICAL_RC: dict[tuple[str, str], str] = {}
+_OVERLAY_RC: dict[tuple[str, str], str] = {}
 
 
 def _reverse_complement(seq: str) -> str:
@@ -41,11 +43,10 @@ def _reverse_complement(seq: str) -> str:
 
 
 def load_canonical_fasta(alleles_dir: str | Path) -> None:
-    """C5: load minimal canonical alleles from fixture/synthetic FASTA into _CANONICAL.
+    """C5: load canonical alleles from FASTA into _CANONICAL (both orientations).
 
-    Parses simple FASTA (header >id , seq). Uses sha256 of upper seq as key.
-    ID from header last part after _ (e.g. b001_1 -> "1") or full. Prepares for register next-id.
-    No LMDB.
+    Registers both forward and reverse-complement sha256 so that lookup by
+    candidate sequence in either orientation matches the canonical allele.
     """
     p = Path(alleles_dir)
     for fp in sorted(p.glob("*.fasta")):
@@ -59,23 +60,26 @@ def load_canonical_fasta(alleles_dir: str | Path) -> None:
         for line in lines:
             if line.startswith(">"):
                 if header is not None and seq_lines:
-                    seq = "".join(seq_lines).upper()
-                    if seq:
-                        h = header[1:].strip().split()[0]
-                        aid = h.split("_")[-1] if "_" in h else h
-                        sha = hashlib.sha256(seq.encode("ascii")).hexdigest()
-                        _CANONICAL[(locus, sha)] = aid
+                    _register_canonical(locus, header, seq_lines)
                 header = line
                 seq_lines = []
             elif line.strip():
                 seq_lines.append(line.strip())
         if header is not None and seq_lines:
-            seq = "".join(seq_lines).upper()
-            if seq:
-                h = header[1:].strip().split()[0]
-                aid = h.split("_")[-1] if "_" in h else h
-                sha = hashlib.sha256(seq.encode("ascii")).hexdigest()
-                _CANONICAL[(locus, sha)] = aid
+            _register_canonical(locus, header, seq_lines)
+
+
+def _register_canonical(locus: str, header: str, seq_lines: list[str]) -> None:
+    """Register one canonical allele in both orientations."""
+    seq = "".join(seq_lines).upper()
+    if not seq:
+        return
+    h = header[1:].strip().split()[0]
+    aid = h.split("_")[-1] if "_" in h else h
+    sha = hashlib.sha256(seq.encode("ascii")).hexdigest()
+    _CANONICAL[(locus, sha)] = aid
+    rc_sha = hashlib.sha256(_reverse_complement(seq).encode("ascii")).hexdigest()
+    _CANONICAL_RC[(locus, rc_sha)] = aid
 
 
 def load_overlay_fasta(overlay_dir: str | Path) -> None:
@@ -98,23 +102,26 @@ def load_overlay_fasta(overlay_dir: str | Path) -> None:
         for line in lines:
             if line.startswith(">"):
                 if header is not None and seq_lines:
-                    seq = "".join(seq_lines).upper()
-                    if seq:
-                        h = header[1:].strip().split()[0]
-                        aid = h.split("_")[-1] if "_" in h else h
-                        sha = hashlib.sha256(seq.encode("ascii")).hexdigest()
-                        _OVERLAY[(locus, sha)] = aid
+                    _register_overlay(locus, header, seq_lines)
                 header = line
                 seq_lines = []
             elif line.strip():
                 seq_lines.append(line.strip())
         if header is not None and seq_lines:
-            seq = "".join(seq_lines).upper()
-            if seq:
-                h = header[1:].strip().split()[0]
-                aid = h.split("_")[-1] if "_" in h else h
-                sha = hashlib.sha256(seq.encode("ascii")).hexdigest()
-                _OVERLAY[(locus, sha)] = aid
+            _register_overlay(locus, header, seq_lines)
+
+
+def _register_overlay(locus: str, header: str, seq_lines: list[str]) -> None:
+    """Register one overlay allele in both orientations."""
+    seq = "".join(seq_lines).upper()
+    if not seq:
+        return
+    h = header[1:].strip().split()[0]
+    aid = h.split("_")[-1] if "_" in h else h
+    sha = hashlib.sha256(seq.encode("ascii")).hexdigest()
+    _OVERLAY[(locus, sha)] = aid
+    rc_sha = hashlib.sha256(_reverse_complement(seq).encode("ascii")).hexdigest()
+    _OVERLAY_RC[(locus, rc_sha)] = aid
 
 
 class PlaceholderAlleleIdError(RuntimeError):
@@ -239,15 +246,14 @@ def get_global_allele_id(
     """
     locus_key = str(locus)
     sha_key = str(seq_sha256)
-    for store in (_CANONICAL, _OVERLAY):
+    for store in (_CANONICAL, _CANONICAL_RC, _OVERLAY, _OVERLAY_RC):
         if (locus_key, sha_key) in store:
             return store[(locus_key, sha_key)]
     if sequence:
-        # both orients: compute sha for the provided seq as-is and for its rc; match either
         seq_sha = hashlib.sha256(sequence.encode("ascii")).hexdigest()
         rc_sha = hashlib.sha256(_reverse_complement(sequence).encode("ascii")).hexdigest()
         for cand in (seq_sha, rc_sha):
-            for store in (_CANONICAL, _OVERLAY):
+            for store in (_CANONICAL, _CANONICAL_RC, _OVERLAY, _OVERLAY_RC):
                 if (locus_key, cand) in store:
                     return store[(locus_key, cand)]
     # preserve guard: no fabricate; resolver catches for pre-C5 KNOWN+'' side-effect
